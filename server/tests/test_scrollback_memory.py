@@ -51,3 +51,35 @@ def test_get_scrollback_returns_within_send_cap():
         mgr._append_scrollback(s, b"x" * 4096)
     out = mgr.get_scrollback("reg")
     assert sum(len(c) for c in out) <= PTYManager.SCROLLBACK_MAX_BYTES
+
+def test_replay_frames_keep_the_whole_replay_in_a_few_frames():
+    """작은 조각 수천 개도 64KB 프레임 몇 개로 — 예전엔 조각마다 프레임이라 큐 400칸에서 잘렸다."""
+    mgr = PTYManager()
+    s = PTYSession(session_id="rp", pid=0, fd=-1)
+    mgr._sessions["rp"] = s
+    try:
+        for i in range(4000):
+            mgr._append_scrollback(s, b"%05d\r\n" % i)   # 7바이트 조각 4000개 = 28KB
+        frames = mgr.get_replay_frames("rp")
+        assert len(frames) == 1
+        assert b"".join(frames) == b"".join(mgr.get_scrollback("rp"))
+        assert frames[0].startswith(b"00000") and frames[0].endswith(b"03999\r\n"), "오래된 쪽도 잘리지 않는다"
+
+        for _ in range(5000):
+            mgr._append_scrollback(s, b"y" * 100)
+        frames = mgr.get_replay_frames("rp")
+        assert b"".join(frames) == b"".join(mgr.get_scrollback("rp"))
+        assert sum(map(len, frames)) <= PTYManager.SCROLLBACK_MAX_BYTES
+        assert len(frames) <= PTYManager.SCROLLBACK_MAX_BYTES // PTYManager.REPLAY_FRAME_BYTES
+        assert all(len(f) <= PTYManager.REPLAY_FRAME_BYTES for f in frames)
+    finally:
+        mgr._sessions.pop("rp", None)
+
+
+def test_replay_frames_empty_when_nothing_stored():
+    mgr = PTYManager()
+    mgr._sessions["rp0"] = PTYSession(session_id="rp0", pid=0, fd=-1)
+    try:
+        assert mgr.get_replay_frames("rp0") == []
+    finally:
+        mgr._sessions.pop("rp0", None)
