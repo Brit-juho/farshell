@@ -777,6 +777,18 @@ class PTYManager:
             size += len(c)
         return list(reversed(out))
 
+    # 재접속 재생을 보내는 WS 프레임 하나의 크기. 저장 조각(PTY read 한 번 = 수십~수천 바이트)을
+    # 하나씩 보내면 256KB가 프레임 수천 개가 되고, 송신 큐(400칸) 여유에 맞춰 앞(오래된 쪽)이 잘렸다.
+    # 바이트로 합쳐 64KB씩 자르면 최대 4프레임이다. 경계가 UTF-8·제어 시퀀스 중간이어도 괜찮다 —
+    # 저장 조각의 경계도 원래 임의였고, xterm.js 파서는 write 사이에 상태를 이어 간다.
+    REPLAY_FRAME_BYTES = 64 * 1024
+
+    def get_replay_frames(self, session_id: str) -> list[bytes]:
+        """재접속 재생본(get_scrollback, 최대 SCROLLBACK_MAX_BYTES)을 REPLAY_FRAME_BYTES 덩어리로."""
+        data = b"".join(self.get_scrollback(session_id))
+        step = self.REPLAY_FRAME_BYTES
+        return [data[i:i + step] for i in range(0, len(data), step)]
+
     def _get(self, session_id: str) -> PTYSession:
         try:
             return self._sessions[session_id]

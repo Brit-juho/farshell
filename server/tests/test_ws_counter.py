@@ -61,6 +61,23 @@ def test_normal_connect_disconnect_returns_counter_to_zero(client):
         client.delete(f"/api/sessions/{sid}")
 
 
+def test_reconnect_replays_thousands_of_chunks_without_queue_truncation(client, monkeypatch):
+    """실제 WS 송신 경로에서도 큐 400칸 때문에 오래된 출력이 빠지지 않는다."""
+    sid = _make_session(client)
+    expected = b"".join(b"%05d\r\n" % i for i in range(4000))
+    original = deps.pty_mgr.get_scrollback
+    monkeypatch.setattr(
+        deps.pty_mgr, "get_scrollback",
+        lambda session_id: [expected[i:i + 7] for i in range(0, len(expected), 7)]
+        if session_id == sid else original(session_id),
+    )
+    try:
+        with client.websocket_connect(f"/ws/{sid}") as ws:
+            assert ws.receive_bytes() == expected
+    finally:
+        client.delete(f"/api/sessions/{sid}")
+
+
 def test_concurrent_e2e_connects_enforce_per_session_limit(client, monkeypatch):
     """A2 회귀: per-session 한도 검사와 카운터 증가 사이에 E2E 핸드셰이크의 await가
     끼어 있으면(TOCTOU), 동시에 들어온 두 번째 ?e2e=1 연결이 첫 번째가 아직 핸드셰이크

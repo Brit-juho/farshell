@@ -569,20 +569,19 @@ async def ws_terminal(ws: WebSocket, session_id: str):
         # live 데이터가 큐에 쌓이는 동안 scrollback을 _safe_send로 직접 보내 두 전송 경로가
         # 경쟁했다(재접속 tail 중복/역전). scrollback을 먼저 큐에 넣고 subscribe하면 단일
         # FIFO 경로로 순서가 보장된다.
-        # S1: get_scrollback()은 시간순(오래된→최신)으로 반환하는데, 청크 수가 많으면
-        # (256KB 안에 작은 청크가 수천 개) 큐(maxsize 400)가 중간에 꽉 차 break로
-        # 잘렸다 — 잘려나가는 뒤쪽이 하필 가장 최신 출력이었다. 큐 여유분에 맞게
-        # 뒤(최신)에서부터만 남겨서 채운다.
+        # S1: 재생본은 바이트로 합쳐 64KB 프레임 몇 개로 보낸다(get_replay_frames, 최대 4개).
+        # 예전엔 저장 조각을 하나씩 큐에 넣어 256KB가 수천 프레임이 됐고, 큐(maxsize 400) 여유에
+        # 맞춰 앞(오래된 쪽)을 버려 재생이 짧아졌다(2026-11-28).
         # _send_worker를 먼저 띄워 큐를 동시에 비우게 한다.
         # 재생본은 저장할 때 이미 질의·OSC 52·BEL을 뺀 사본이라(server/replay_filter.py)
         # 「여기까지가 재생분」 표식(옛 scrollback_end)을 따로 보내지 않는다.
         send_task = asyncio.create_task(_send_worker())
 
-        scrollback_chunks = pty_mgr.get_scrollback(session_id)
+        replay_frames = pty_mgr.get_replay_frames(session_id)
         available = send_queue.maxsize - send_queue.qsize()
-        if 0 <= available < len(scrollback_chunks):
-            scrollback_chunks = scrollback_chunks[-available:] if available > 0 else []
-        for chunk in scrollback_chunks:
+        if 0 <= available < len(replay_frames):
+            replay_frames = replay_frames[-available:] if available > 0 else []
+        for chunk in replay_frames:
             out = channel.encrypt_simple(chunk) if channel else chunk
             try:
                 send_queue.put_nowait(out)
