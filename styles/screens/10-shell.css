@@ -725,3 +725,13 @@ body.voice-only-mode #mic-btn-wrap.mic .label { display:block; font-size:var(--f
   .vt-pane-head { display:none; }
 }
 html.vt-mobile-device .vt-pane-head { display:none; }
+
+/* 음성 팝업은 입력 대상·인식 결과·주 동작 순서로 읽는다. */
+.vt-voice-instructions { margin:0; color:var(--color-sub); font-size:var(--fs-sm); line-height:1.6; }
+.vt-voice-main > #voice-panel-record { width:100%; min-height:44px; }
+.vt-voice-main > .vt-voice-gap { display:none; }
+.vt-voice-details { flex:1 1 100%; min-width:0; }
+.vt-voice-details summary { cursor:pointer; min-height:44px; display:list-item; align-content:center; color:var(--color-sub); }
+.vt-voice-details[open] > p { margin-block:calc(var(--spacing) * 2); }
+#voice-status-panel:has(#voice-confirm:not([hidden])) .vt-voice-instructions { display:none; }
+.vt-voice-head > strong, .vt-voice-x { flex-shrink:0; }

@@ -8,7 +8,7 @@
 //   - **스키마에서 그린다.** 항목을 여기 하드코딩하면 core/settings.js 스키마와
 //     두 벌이 되어 어긋난다. 섹션 정의는 "어떤 키를 어떤 컨트롤로 보여줄지"만
 //     정하고, 값·범위·기본값은 전부 스토어에서 읽는다.
-//   - **변경 즉시 반영.** 저장 버튼이 없다(스토어가 즉시 반영 + 서버 저장).
+//   - **설정과 작업 구분.** 스키마 설정은 즉시 저장하고, 보관 한도 같은 명시적 작업은 저장·실행 버튼을 쓴다.
 //   - 못 하는 것은 **숨기지 말고 이유와 함께 보여준다** — 일반 브라우저 탭에서
 //     쓸 수 없는 키 바인딩, 새 탭부터 적용되는 항목 등.
 import { openPanel, closePanel } from './panel.js';
@@ -109,6 +109,14 @@ function renderSearch() {
       if (!section) return false;
       return `${item.label} ${SEARCH_ALIASES[item.label] || ''} ${section.label} ${section.description || ''}`.toLocaleLowerCase().includes(query);
     });
+    // 같은 섹션의 설명에 단어가 들어 있어도 정확히 일치하는 항목을 먼저 둔다.
+    const rank = (item) => {
+      const label = item.label.toLocaleLowerCase();
+      if (label === query) return 4;
+      if (label.includes(query)) return 3;
+      return (SEARCH_ALIASES[item.label] || '').toLocaleLowerCase().includes(query) ? 2 : 1;
+    };
+    matches.sort((a, b) => rank(b) - rank(a));
     results.hidden = false;
     if (!matches.length) {
       const empty = document.createElement('div'); empty.className = 'vt-set-search-empty'; empty.textContent = t('일치하는 설정이 없습니다.');
@@ -171,6 +179,7 @@ let _renderGen = 0;
 
 function rerender(focusTarget = null) {
   const gen = ++_renderGen;
+  paintSaveStatus();
   const body = document.getElementById('vt-set-body');
   if (!body) return;
   // 「음성」 섹션을 떠나면 clients.js 폴링 타이머를 반드시 끊는다(rail.js의
@@ -213,9 +222,16 @@ function rerender(focusTarget = null) {
   const preview = isCompact() ? null : createSectionPreview(section.id, content);
   if (preview) { body.appendChild(preview.el); _previewDispose = preview.dispose; }
   const focusNow = () => {
-    const target = focusTarget && Array.from(content.querySelectorAll('.vt-set-label, .vt-set-group-title'))
-      .find((el) => el.firstChild?.textContent === focusTarget);
-    if (target) { target.tabIndex = -1; target.focus(); target.scrollIntoView?.({ block: 'center' }); }
+    const target = focusTarget && Array.from(content.querySelectorAll('.vt-set-label, .vt-set-group-title, .vt-set-subhead, [data-settings-label], [aria-label], .vt-btn'))
+      .find((el) => [el.dataset.settingsLabel, el.getAttribute('aria-label'), el.firstChild?.textContent].includes(focusTarget));
+    if (target) {
+      for (let parent = target.parentElement; parent; parent = parent.parentElement) {
+        parent.vtRevealTarget?.(target);
+        if (parent.tagName === 'DETAILS') parent.open = true;
+      }
+      if (!target.matches('input, button, select, textarea, a[href], summary, [tabindex]')) target.tabIndex = -1;
+      target.focus(); target.scrollIntoView?.({ block: 'center' });
+    }
     else h.focus();
   };
   if (!ready) {
@@ -240,24 +256,36 @@ function rerender(focusTarget = null) {
   });
 }
 
+let _saveStatus = 'saved';
+function paintSaveStatus(status) {
+  if (status !== undefined) _saveStatus = status;
+  status = _saveStatus;
+  const el = document.getElementById('vt-set-save');
+  if (!el) return;
+  if (['history', 'permissions', 'security', 'about', 'update', 'accounts', 'agents'].includes(_activeSection)) {
+    el.dataset.state = 'manual';
+    el.textContent = t('변경은 저장·실행 버튼으로 적용');
+    return;
+  }
+  el.dataset.state = status;
+  el.textContent = status === 'saving' ? t('저장 중…') : status === 'failed'
+    ? t('서버 저장 실패 · 다시 열면 되돌아갈 수 있음') : t('설정은 자동 저장 · 실행은 버튼 사용');
+}
+
 export function showSettings(section) {
   _mobileHome = !section;
   if (section) _activeSection = section;
   const panel = openPanel({
     id: PANEL_ID,
     ariaLabel: t('설정'),
-    // 머리: 톱니 16 + 「설정」 15/600, 오른쪽에 자동 저장 상태(리디자인 9단계, 시안 O04).
+    // 머리: 톱니 16 + 「설정」 15/600, 오른쪽에 저장 방식과 상태.
     headHTML: `<div class="vt-vw-title">${icon('settings', 16)}${t('설정')}</div><div class="vt-set-save" id="vt-set-save" role="status" aria-live="polite" data-state="saved">${t('변경 사항 자동 저장')}</div>`,
     bodyId: 'vt-set-body',
     extraClass: 'vt-settings vt-wide',
     onClose: () => { cleanupVoiceClients(); disposePreview(); if (_persistenceUnsub) { _persistenceUnsub(); _persistenceUnsub = null; } },
   });
   if (!panel) return;   // 토글 — 이미 열려 있어서 닫기만 했다
-  _persistenceUnsub = subscribePersistence(({ status }) => {
-    const el = document.getElementById('vt-set-save'); if (!el) return;
-    el.dataset.state = status;
-    el.textContent = status === 'saving' ? t('저장 중…') : status === 'failed' ? t('서버 저장 실패 · 다시 열면 되돌아갈 수 있음') : t('저장됨');
-  });
+  _persistenceUnsub = subscribePersistence(({ status }) => paintSaveStatus(status));
   rerender();
 }
 

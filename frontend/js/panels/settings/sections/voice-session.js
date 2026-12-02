@@ -111,7 +111,7 @@ export function renderSessionVoice() {
       host.appendChild(statLine(t('최종 응답 어댑터는 Claude · Codex입니다{status}. 연결이 모호하면 읽지 않습니다.', { status: statusLabel ? ` · ${statusLabel}` : '' })));
       const bind = statLine(t('같은 폴더의 에이전트를 구분하려면 해당 페인에서 아래 명령을 실행하세요.'));
       bind.classList.add('vt-set-stat-gap');
-      host.append(bind, codeLine('fsh voice-bind <claude|codex> <대화 ID>', t('음성 연결 명령 복사')));
+      host.append(bind, codeLine(t('fsh voice-bind <claude|codex> <대화 ID>'), t('음성 연결 명령 복사')));
     } catch (e) { if (!disposed && seq === revision) host.appendChild(statLine(e.message, 'err')); }
   }
   const unsub = subscribe(() => { if (selected !== activeSessionId()) refresh(); });

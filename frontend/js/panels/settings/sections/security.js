@@ -92,9 +92,7 @@ export function renderSecuritySection() {
       t('승격 세션'),
       until && left ? t('승격됨 · {n}분 남음', { n: left }) : t('승격 안 됨'),
       until && left ? 'on' : 'off',
-      // ADR-27 — push/PR을 만들지 않기로 해서 승격을 요구하는 경로가 지금은 없다.
-      // 이 문장이 없으면 "왜 항상 비활성이지?"로 읽힌다.
-      t('승격을 요구하는 조작이 아직 없어 지금은 이 기능을 쓰는 경로가 없습니다.'),
+      t('자동 업데이트 설정 변경 등 중요한 작업에서는 로그인 비밀번호를 다시 확인합니다. 확인이 끝나면 제한된 시간 동안 해당 작업을 할 수 있습니다.'),
     ));
   }).catch(() => { elevHost.innerHTML = ''; elevHost.appendChild(statusLine(t('승격 상태를 확인할 수 없습니다.'))); }));
 

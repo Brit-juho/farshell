@@ -1,5 +1,7 @@
 # Keyboard input
 
+Settings > Keymap groups bindings into Search, Sessions, Screen and Input. Its local filter combines name/key search with customized-only display; filters survive a binding rerender without changing binding storage. Default bindings hide their reset action.
+
 ## Processing order
 
 `core/platform.js` provides the OS primary modifier and the settings storage profile. Mac resolves `Mod` to Command, everything else to Control. An explicit Meta stays distinct from Control even on non-Mac.

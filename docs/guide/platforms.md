@@ -35,7 +35,7 @@ run the session under X11 if you need the hotkey.
 ## Voice engine selection
 
 Speech recognition (STT) runs **on the machine that runs FarShell** — phones and other PCs only record and
-upload audio. Pick the model in Settings → Voice & notifications; it shows which models this server can run and
+upload audio. Pick the model in Settings → Voice and notifications → Model management; it shows which models this server can run and
 marks one "Recommended".
 
 | Server | Models |

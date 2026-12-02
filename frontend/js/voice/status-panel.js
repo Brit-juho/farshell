@@ -195,6 +195,8 @@ export function mountVoiceStatus() {
     } finally {
       pending = false; refreshedAt = Date.now();
       mic?.setAttribute('data-tip-sub', state.textContent);
+      const details = document.getElementById('voice-details');
+      if (details && (!usable || failed)) details.open = true;
       paintPin(); paintMic(); paintRecord(); position();
       if (refreshAgain) { refreshAgain = false; refresh(); }
     }

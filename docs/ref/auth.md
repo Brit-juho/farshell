@@ -824,3 +824,7 @@ and isolated test servers depend on that.
 `fsh status`/`doctor` say when a window's env was corrected, and `doctor` also compares
 the **running server's** boundary values against the file (the code-staleness check only watches
 stale *code*).
+
+### Permission settings navigation
+
+Settings > Permissions separates requests, access/connections and audit history. Emergency stop remains outside the subpages and is visible in each. Pair and browser details are expandable. Settings search opens the containing subpage and details before focusing the result. The security page explains that sensitive actions require password elevation.

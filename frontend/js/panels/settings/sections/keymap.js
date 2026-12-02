@@ -1,12 +1,14 @@
 import { pushScope } from '../../../core/keyboard-scopes.js';
 import * as keymap from '../../../core/keymap.js';
-import { row, selectControl } from '../controls.js';
+import { row, selectControl, group, switchButton } from '../controls.js';
 import { icon } from '../../../ui/icons.js';
 import { t } from '../../../core/i18n.js';
 
 // ── 「키맵」 ──────────────────────────────────────────────────────────────
 // `rerender`는 settings.js(패널 껍데기)가 넘긴다 — 섹션이 패널을 다시 import하면
 // 순환이 된다. 되감기가 필요한 건 재바인딩 취소(Escape) 한 곳뿐이다.
+const filterState = { query: '', changed: false };
+
 export function renderKeymapSection(rerender) {
   const frag = document.createDocumentFragment();
   const conflicts = keymap.conflicts();
@@ -25,6 +27,31 @@ export function renderKeymapSection(rerender) {
   frag.appendChild(note);
   const option = selectControl('terminal.optionMode', { unicode: t('문자 입력'), meta: t('터미널 Meta 키') });
   frag.appendChild(row(t('Mac Option 키'), option, t('Meta 모드는 Option 조합을 터미널 명령에 사용합니다. 일반 특수문자 입력은 문자 입력 모드를 선택하세요.')));
+  const filter = document.createElement('div'); filter.className = 'vt-set-filters';
+  const search = document.createElement('input'); search.type = 'search'; search.className = 'vt-input';
+  search.placeholder = t('단축키 검색'); search.setAttribute('aria-label', t('단축키 검색')); search.value = filterState.query;
+  const changed = switchButton({ checked: filterState.changed, label: t('변경한 항목만 보기'), onChange: (value) => { filterState.changed = value; applyFilter(); } });
+  filter.append(search, row(t('변경한 항목만 보기'), changed)); frag.append(filter);
+  const categories = [
+    { title: t('검색'), ids: ['search', 'searchInPane', 'contentSearch'] },
+    { title: t('세션'), ids: ['worktreeNew'] },
+    { title: t('화면'), ids: ['palette', 'viewer', 'settings', 'splitRight', 'splitDown', 'paneClose', 'paneEven', 'railToggle', 'focusMode'] },
+    { title: t('입력'), ids: ['paste'] },
+  ].map((item) => { const body = document.createElement('div'); return { ...item, body, element: group(item.title, body), rows: [] }; });
+  const empty = document.createElement('p'); empty.className = 'vt-set-note'; empty.setAttribute('role', 'status'); empty.textContent = t('조건에 맞는 단축키가 없습니다.');
+  function applyFilter() {
+    const query = filterState.query.trim().toLocaleLowerCase(); let total = 0;
+    for (const category of categories) {
+      let count = 0;
+      for (const { binding, element } of category.rows) {
+        const visible = (!filterState.changed || !binding.isDefault) && `${binding.label} ${keymap.displayCombo(binding.combo)}`.toLocaleLowerCase().includes(query);
+        element.hidden = !visible; if (visible) count++;
+      }
+      category.element.hidden = count === 0; total += count;
+    }
+    empty.hidden = total > 0;
+  }
+  search.addEventListener('input', () => { filterState.query = search.value; applyFilter(); });
   for (const b of keymap.list()) {
     const control = document.createElement('div');
     control.className = 'vt-set-keyrow';
@@ -59,6 +86,7 @@ export function renderKeymapSection(rerender) {
     reset.type = 'button';
     reset.className = 'vt-btn sm quiet vt-set-reset';
     reset.textContent = t('기본값');
+    reset.hidden = b.isDefault;
     reset.addEventListener('click', () => keymap.reset(b.id).then(rerender));
 
     if (browserPaste) control.append(combo, reset);
@@ -78,8 +106,11 @@ export function renderKeymapSection(rerender) {
     }
     const r = row(b.label, control, help.join(' ') || undefined);
     if (conflictIds && conflictIds.length > 1) r.classList.add('conflict');
-    frag.appendChild(r);
+    const category = categories.find((item) => item.ids.includes(b.id)) || categories[categories.length - 1];
+    category.body.appendChild(r); category.rows.push({ binding: b, element: r });
   }
+  frag.append(...categories.map((item) => item.element), empty);
+  applyFilter();
   return frag;
 }
 

@@ -301,6 +301,40 @@ export function withReady(node, ...promises) {
   return node;
 }
 
+// 목적별 하위 메뉴. 검색 결과는 숨겨진 페이지도 같은 경로로 연다.
+let _pagesId = 0;
+export function settingsPages(items, { label, active, onSelect, prefix = 'vt-set-pages' } = {}) {
+  const root = document.createElement('div'); root.className = 'vt-set-subpages';
+  const nav = document.createElement('nav'); nav.className = 'vt-set-subnav';
+  nav.setAttribute('aria-label', label || t('설정 항목'));
+  const id = ++_pagesId;
+  const entries = items.map(([key, title, nodes]) => {
+    const panel = document.createElement('section');
+    panel.id = `${prefix}-${key}-${id}`; panel.className = 'vt-set-subpage';
+    panel.setAttribute('aria-label', title); panel.append(...nodes);
+    const button = document.createElement('button');
+    button.type = 'button'; button.className = 'vt-set-sublink'; button.textContent = title;
+    button.setAttribute('aria-controls', panel.id); nav.append(button);
+    return { key, panel, button };
+  });
+  const select = (entry) => {
+    for (const item of entries) {
+      item.panel.hidden = item !== entry;
+      if (item === entry) item.button.setAttribute('aria-current', 'page');
+      else item.button.removeAttribute('aria-current');
+    }
+    onSelect?.(entry.key);
+  };
+  for (const entry of entries) entry.button.addEventListener('click', () => select(entry));
+  if (entries.length) select(entries.find((entry) => entry.key === active) || entries[0]);
+  root.vtRevealTarget = (target) => {
+    const entry = entries.find((item) => item.panel.contains(target));
+    if (entry) select(entry);
+  };
+  root.append(nav, ...entries.map((entry) => entry.panel));
+  return root;
+}
+
 // 상태 한 줄 — state: 'ok'(조용한 회색 체크) | 'warn'(호박색) | 'err'(빨강) | 없으면 글자만.
 export function statLine(text, state) {
   const el = document.createElement('div');
