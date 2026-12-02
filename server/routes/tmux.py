@@ -243,7 +243,7 @@ async def collect_tmux_sessions() -> list[dict]:
     from session_context import contexts_for, disambiguate
     import agent_status
     # 위치·브랜치는 터미널(셸)이 아니라 그 세션의 에이전트 CLI 기준이다. CLI가 알린 cwd가 있으면
-    # 그걸로 Git을 읽고, 없거나 못 읽으면 pane cwd로 되돌아간다(에이전트 없는 세션은 그대로).
+    # 그걸로 Git을 읽고, 없을 때만 pane cwd를 쓴다. 조회 실패를 다른 위치의 브랜치로 바꾸지 않는다.
     agent_cwd = {name: agent_status.agent_cwd_for(name) for name in pane_by_session}
     contexts = await contexts_for(["", *(p[1] for p in pane_by_session.values()),
                                    *(c for c in agent_cwd.values() if c)], name_worktrees=False)
@@ -265,7 +265,6 @@ async def collect_tmux_sessions() -> list[dict]:
             profile_names[tag] = await asyncio.to_thread(session_profile.describe, tag)
     sessions = []
     shown: list[str] = []
-    seen_keys: set[str] = set()
     for line in sessions_text.strip().split("\n"):
         if not line:
             continue
@@ -279,18 +278,11 @@ async def collect_tmux_sessions() -> list[dict]:
         physical_key = f"{parts[7]}:{parts[8]}" if len(parts) > 8 else None
         context_cwd, context_source = cwd, "terminal"
         a_cwd = agent_cwd.get(name)
-        # CLI 위치를 잠깐 못 읽었다고(Git 바쁨·시간 초과) 그 틱만 터미널 위치로 바꾸지 않는다 — 바로 전에도 같은
-        # CLI 위치를 썼으면 그대로 둔다(그 cwd의 마지막 성공 값은 session_context가 남긴다). 예전에는 5초마다 깜빡였다.
-        # 경계에서 빠졌거나 폴더가 사라진 경우(root 없음)는 붙잡지 않는다.
-        if a_cwd and a_cwd != cwd and (contexts[a_cwd].get("status") != "unavailable"
-                                       or (_LAST_CONTEXT.get(physical_key) == a_cwd and contexts[a_cwd].get("root"))):
-            context_cwd, context_source = a_cwd, "agent"
-        if physical_key:
-            seen_keys.add(physical_key)
-            if context_source == "agent":
-                _LAST_CONTEXT[physical_key] = a_cwd
-            else:
-                _LAST_CONTEXT.pop(physical_key, None)
+        # 에이전트가 알린 위치의 조회 실패를 다른 폴더의 브랜치로 대체하지 않는다.
+        # 같은 cwd의 마지막 성공과 unavailable 표시는 session_context가 관리한다.
+        if a_cwd:
+            context_cwd = a_cwd
+            context_source = "agent" if a_cwd != cwd else "terminal"
         shown.append(context_cwd)
         catalog = homes.get(physical_key) if physical_key else None
         sessions.append({
@@ -333,17 +325,11 @@ async def collect_tmux_sessions() -> list[dict]:
             "profile": (profile_names.get(parts[10]) or [None])[0] if len(parts) > 10 and parts[10] else None,
             "profiles": profile_names.get(parts[10], []) if len(parts) > 10 and parts[10] else [],
         })
-    for key in [k for k in _LAST_CONTEXT if k not in seen_keys]:
-        _LAST_CONTEXT.pop(key, None)
     # 같은 폴더 이름의 작업 트리 구분(`one/task`)은 화면에 실제로 그리는 위치끼리만 비교한다.
     named = disambiguate(contexts, shown)
     for row, used in zip(sessions, shown):
         row["context"] = named[used]
     return sessions
-
-
-# 세션(정체성 키)마다 바로 전에 CLI 위치를 썼다면 그 cwd. 목록을 만들 때마다 살아 있는 세션만 남긴다.
-_LAST_CONTEXT: dict[str, str] = {}
 
 
 def _catalog_homes(keys: list[str]) -> dict:

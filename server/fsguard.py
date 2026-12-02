@@ -210,17 +210,17 @@ def repo_relpath_denied(path: str) -> bool:
     return any(is_hidden_state_dir_name(part) for part in p.parts[:-1])
 
 
-def _check_denylist(p: Path, skip: Optional[int] = None) -> Optional[str]:
+def _check_denylist(p: Path, skip: frozenset[int] = frozenset()) -> Optional[str]:
     """경로의 모든 구성요소를 검사한다.
 
     마지막 이름만 보면 ~/GitHub/x/.ssh/config 가 통과한다. .ssh 는 중간 디렉토리다.
-    `skip`: 검사에서 뺄 구성요소 하나의 위치(`_claude_worktree_at`이 확인한 `.claude`).
+    `skip`: Git 연결이 검증된 Claude 워크트리의 `.claude` 구성요소 위치들.
     """
     if is_managed_profile_path(p):
         return tr("관리 프로필의 비공개 저장소는 열람할 수 없습니다")
     parts = p.parts
     for i, part in enumerate(parts):
-        if i == skip:
+        if i in skip:
             continue
         if part in DENY_DIR_PARTS:
             return tr("거부된 디렉토리: {name}", name=part)
@@ -496,31 +496,58 @@ def resolve_cli_profile(raw_path: str, home: Path) -> Path:
     return p.resolve()
 
 
-def _claude_worktree_at(p: Path) -> Optional[int]:
-    """p가 Claude Code가 만든 워크트리(`<저장소>/.claude/worktrees/<이름>`) 안이면 그 `.claude`의 위치.
+def _git_marker_line(path: Path) -> str:
+    """Git 연결 파일만 작게 읽는다. 손상·과대 파일은 예외로 거부한다."""
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("not a Git connection file")
+    with path.open(encoding="utf-8") as stream:
+        line = stream.read(4097)
+    line = line.removesuffix("\n")
+    if not line or len(line) > 4096 or "\0" in line:
+        raise ValueError("invalid Git connection file")
+    return line
 
-    Git이 그렇다고 확인해 줄 때만이다: `<저장소>/.git`이 폴더이고, `<워크트리>/.git`이 파일이며 그 `gitdir:`이
-    `<저장소>/.git/worktrees/` 바로 아래를 가리킨다(= 그 워크트리의 common-dir가 `<저장소>/.git`). Git을 실행하지
-    않고 파일 두 개만 읽는다. 첫 번째 `.claude`만 본다 — 그 밖의 점 폴더·거부 폴더는 그대로 막힌다."""
+
+def _registered_git_common_dir(tree: Path, *, require_linked: bool = False) -> Path:
+    """.git 연결과 등록 파일의 역방향 경로를 확인한다. Git이나 설정은 실행하지 않는다."""
+    marker = tree / ".git"
+    if marker.is_dir() and not require_linked:
+        return marker.resolve()
+    line = _git_marker_line(marker)
+    if not line.startswith("gitdir: "):
+        raise ValueError("invalid gitdir")
+    target = (tree / line[len("gitdir: "):]).resolve()
+    common_file = target / "commondir"
+    if not common_file.exists() and not require_linked:
+        # git init --separate-git-dir로 만든 메인 저장소의 .git도 파일이다.
+        if (target / "HEAD").is_file() and (target / "objects").is_dir():
+            return target
+        raise ValueError("invalid separate Git directory")
+    common = (target / _git_marker_line(common_file)).resolve()
+    if (not common.is_dir() or target.parent != common / "worktrees"
+            or (target / _git_marker_line(target / "gitdir")).resolve() != marker):
+        raise ValueError("unregistered worktree")
+    return common
+
+
+def _claude_worktree_parts(p: Path) -> frozenset[int]:
+    """같은 Git 공통 디렉터리에 등록된 Claude 워크트리만 메타 정보용으로 허용한다."""
     parts = p.parts
+    skip: set[int] = set()
     for i in range(1, len(parts) - 2):
         if parts[i] != ".claude" or parts[i + 1] != "worktrees":
             continue
         top, tree = Path(*parts[:i]), Path(*parts[:i + 3])
         try:
-            if not (top / ".git").is_dir() or not (tree / ".git").is_file():
-                return None
-            line = (tree / ".git").read_text(encoding="utf-8")[:4096].strip()
-            if not line.startswith("gitdir:"):
-                return None
-            target = Path(line[len("gitdir:"):].strip())
-            target = (target if target.is_absolute() else tree / target).resolve()
-            if target.parent != (top / ".git" / "worktrees").resolve():
-                return None
+            # 자식은 등록된 linked worktree여야 한다. 부모는 메인·linked 모두 허용한다.
+            if not (tree / ".git").is_file():
+                return frozenset()
+            if _registered_git_common_dir(tree, require_linked=True) != _registered_git_common_dir(top):
+                return frozenset()
         except (OSError, UnicodeError, ValueError, RuntimeError):
-            return None
-        return i
-    return None
+            return frozenset()
+        skip.add(i)
+    return frozenset(skip)
 
 
 # --- /tmp 열람(내 소유·읽기 전용) --------------------------------------------
@@ -594,7 +621,7 @@ def resolve_under_roots(raw_path: str, *, check_hidden: bool = True, git_meta: b
     check_hidden=False 는 점 디렉토리 규칙만 끈다(경계·거부 목록은 그대로). 내용을 내보내지
     않고 `.git` 디렉토리의 경계 소속만 확인하는 내부 호출(session_context)용이다.
     git_meta=True 는 Git 위치 정보(브랜치·변경량·워크트리 소속)만 읽는 호출용이다 — Claude Code가 만든
-    워크트리(`<저장소>/.claude/worktrees/<이름>`, `_claude_worktree_at`)의 `.claude` 한 칸만 거부에서 뺀다.
+    워크트리(`<저장소>/.claude/worktrees/<이름>`, `_claude_worktree_parts`)의 검증된 `.claude`만 거부에서 뺀다.
     파일 열람·검색 경로는 이 옵션을 쓰지 않으므로 그 안의 파일은 계속 열 수 없다.
     """
     if not raw_path or not raw_path.strip():
@@ -624,7 +651,7 @@ def resolve_under_roots(raw_path: str, *, check_hidden: bool = True, git_meta: b
     if match_root is None:
         raise FsDenied(tr("허용된 루트 밖의 경로입니다"))
 
-    skip = _claude_worktree_at(p) if git_meta else None
+    skip = _claude_worktree_parts(p) if git_meta else frozenset()
     denied = _check_denylist(p, skip)
     if denied:
         raise FsDenied(denied)
@@ -642,7 +669,7 @@ def _matching_root(p: Path, roots: list[Path]) -> Path:
     return max((r for r in roots if _is_within(p, r)), key=lambda r: len(r.parts))
 
 
-def _check_hidden_state_dir(p: Path, root: Path, skip: Optional[int] = None) -> Optional[str]:
+def _check_hidden_state_dir(p: Path, root: Path, skip: frozenset[int] = frozenset()) -> Optional[str]:
     """root 아래 구성요소 중 허용 목록에 없는 점 디렉토리가 있으면 거부 사유를 돌려준다.
 
     root 자신과 그 위쪽은 검사하지 않는다. 마지막 구성요소는 디렉토리일 때만 본다
@@ -655,7 +682,7 @@ def _check_hidden_state_dir(p: Path, root: Path, skip: Optional[int] = None) -> 
         return None
     offset = len(p.parts) - len(rel)
     for i, part in enumerate(rel):
-        if skip is not None and i + offset == skip:
+        if i + offset in skip:
             continue
         if not is_hidden_state_dir_name(part):
             continue
