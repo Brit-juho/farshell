@@ -1,8 +1,8 @@
 """세션 목록의 위치·브랜치는 터미널(셸)이 아니라 에이전트 CLI 기준이다.
 
 Claude/Codex가 내부에서 별도 워크트리로 들어가도 pane의 cwd(셸)는 원래 저장소에 남는다.
-훅이 알린 CLI의 cwd가 있으면 그걸로 Git을 읽고(`contextSource: "agent"`), 없거나 못 읽으면
-pane cwd로 되돌아간다. `cwd`(pane)는 그대로 둔다 — 화면은 툴팁에 터미널 위치를 따로 보인다.
+훅이 알린 CLI의 cwd가 있으면 그걸로 Git을 읽고(`contextSource: "agent"`), 없을 때만
+pane cwd를 쓴다. 못 읽으면 해당 cwd의 unavailable을 표시한다. `cwd`(pane)는 그대로 둔다 — 화면은 툴팁에 터미널 위치를 따로 보인다.
 """
 import asyncio
 import subprocess
@@ -84,22 +84,25 @@ def test_same_cwd_is_reported_as_terminal(trees, monkeypatch):
     assert _row()["contextSource"] == "terminal"
 
 
-def test_unreadable_agent_cwd_falls_back_to_terminal(trees, monkeypatch, tmp_path_factory):
+def test_unreadable_agent_cwd_keeps_location_without_exposing_git_metadata(trees, monkeypatch, tmp_path_factory):
     main, _ = trees
     _tmux(monkeypatch, main)
     outside = tmp_path_factory.mktemp("outside")          # VT_BROWSE_ROOTS 밖
     _seed_agent(str(outside))
     row = _row()
-    assert row["context"]["branch"] == "main"
-    assert (row["contextSource"], row["contextCwd"]) == ("terminal", str(main))
+    assert row["context"]["status"] == "unavailable"
+    assert row["context"]["branch"] is None and row["context"]["root"] is None
+    assert (row["contextSource"], row["contextCwd"]) == ("agent", str(outside))
 
 
-def test_missing_agent_cwd_falls_back_to_terminal(trees, monkeypatch):
+def test_missing_agent_directory_is_not_replaced_by_terminal(trees, monkeypatch):
     main, wt = trees
     _tmux(monkeypatch, main)
     _seed_agent(str(wt / "gone"))
     row = _row()
-    assert (row["contextSource"], row["context"]["branch"]) == ("terminal", "main")
+    assert (row["contextSource"], row["context"]["branch"]) == ("agent", None)
+    assert row["contextCwd"] == str(wt / "gone")
+    assert row["context"]["status"] == "unavailable"
 
 
 # --- 세션 로직 점검 단계 4: 자리(home)·위치 고정·화면 기준 접미사 -----------------------------------------
@@ -116,7 +119,6 @@ def test_a_briefly_unreadable_agent_cwd_does_not_flip_to_the_terminal(trees, mon
     main, wt = trees
     _tmux_full(monkeypatch, main)
     _seed_agent(str(wt))
-    monkeypatch.setattr(tmux_route, "_LAST_CONTEXT", {})
     assert _row()["contextSource"] == "agent"
     real = context._context
 
@@ -200,3 +202,28 @@ def test_report_is_unread_until_the_parent_starts_a_new_turn(monkeypatch):
     agent_status.on_event("prompt", {"session_id": "p1", "cwd": "/tmp", "prompt": "[위임 결과 · kid · 성공] (위임 a)"}, session="main")
     assert tmux_route._lineage_by_name(keys)["kid"]["reportUnread"] is False
     agent_status._state.clear()
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+@pytest.mark.parametrize("parent_kind", ["main", "external", "claude"])
+def test_native_worktree_hook_enter_and_exit_reach_session_panel(trees, monkeypatch, agent, parent_kind):
+    main, external = trees
+    _tmux(monkeypatch, main)
+    parent = {"main": main, "external": external, "claude": main / ".claude/worktrees/parent"}[parent_kind]
+    if parent_kind == "claude":
+        git(main, "worktree", "add", "-q", "-b", "parent", str(parent))
+    tree = parent / ".claude/worktrees/child"
+    git(parent, "worktree", "add", "-q", "-b", "child", str(tree))
+    tree = tree.resolve()
+    agent_status.on_event("session_start", {"session_id": "probe", "cwd": str(main)},
+                          session="a", agent=agent, verified=True)
+    agent_status.on_event("post", {"session_id": "probe", "cwd": str(tree), "tool_name": "EnterWorktree"},
+                          session="a", agent=agent, verified=True)
+    row = _row()
+    assert (row["contextSource"], row["contextCwd"]) == ("agent", str(tree))
+    assert row["context"]["branch"] == "child"
+    assert row["context"]["worktree"]["kind"] == "linked"
+    agent_status.on_event("post", {"session_id": "probe", "cwd": str(main), "tool_name": "ExitWorktree"},
+                          session="a", agent=agent, verified=True)
+    row = _row()
+    assert (row["contextSource"], row["context"]["branch"]) == ("terminal", "main")

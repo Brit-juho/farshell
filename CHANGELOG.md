@@ -11,6 +11,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Fixed
+- **Claude worktrees show the correct session location when nested inside another worktree.** Git metadata access verifies the shared Git directory and registration backlinks, including nested Claude worktrees, while private-file browsing remains blocked. A location lookup failure now shows pending information for that location instead of another folder's branch.
 - **Reconnecting restores the whole recent output again.** The saved output was sent one tiny piece per message, so a busy session could need thousands of messages and the oldest part was dropped to fit the send queue. It is now sent as at most four 64 KB messages.
 
 ---

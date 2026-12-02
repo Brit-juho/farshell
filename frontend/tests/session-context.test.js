@@ -76,3 +76,30 @@ test('contextCwd와 스냅샷의 cwd가 어긋나면 에이전트 기준이어�
   const s = agentSession(); s.contextCwd = '/trees/other';
   assert.strictEqual(contextLabel(s), 'other · 정보 갱신 대기');
 });
+
+
+test('에이전트 위치 조회 실패는 다른 브랜치 없이 한국어와 영어로 갱신 대기를 표시한다', async () => {
+  const fs = require('node:fs');
+  const vm = require('node:vm');
+  const local = createDomEnv();
+  try {
+    for (const file of ['../js/locales/en.js', '../js/i18n-boot.js']) {
+      vm.runInContext(fs.readFileSync(path.join(__dirname, file), 'utf8'), local.context);
+    }
+    const { contextLabel, sessionContext } = await importFresh(
+      path.join(__dirname, '../js/ui/session-context.js'), local.context, new Map());
+    const s = {
+      cwd: '/repo', contextCwd: '/repo/.claude/worktrees/child', contextSource: 'agent',
+      context: { cwd: '/repo/.claude/worktrees/child', status: 'unavailable',
+        root: null, branch: null, changed: null, worktree: null },
+    };
+    for (const [lang, expected] of [['ko', 'child · 정보 갱신 대기'], ['en', 'child · Waiting for update']]) {
+      local.document.documentElement.lang = lang;
+      assert.strictEqual(contextLabel(s), expected);
+      assert.strictEqual(sessionContext(s).branch, null);
+      assert.strictEqual(sessionContext(s).terminalCwd, '/repo');
+    }
+  } finally {
+    local.dom.window.close();
+  }
+});
