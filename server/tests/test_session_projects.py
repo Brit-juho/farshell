@@ -448,6 +448,42 @@ def test_running_conversations_are_excluded_in_sql_so_pages_stay_full(catalog, m
     assert [c["id"] for c in first["conversations"] + second["conversations"]] == [ended[1], ended[0]]
 
 
+@pytest.mark.parametrize("provider,launch", [("claude", "cli"), ("codex", "codex-tui")])
+def test_resumed_conversation_leaves_ended_list_without_hooks_and_returns_on_end(catalog, monkeypatch, provider, launch):
+    from session_catalog.db import database, host_id
+    a = _repo(catalog / "a")
+    t = time.time() - 100
+    ended = [conv(provider=provider, launch=launch, cwd=a,
+                  detail={"launch": launch, "last": t + i}) for i in range(2)]
+    resumed = conv(provider=provider, launch=launch, cwd=a, detail={"launch": launch, "last": t + 50})
+    place()
+    view = _view(monkeypatch)  # 훅이 오기 전에도 복구 성공 시 저장한 실행 연결로 제외한다.
+    pid = row(resumed)["workspace_id"]
+    with database() as db:
+        pid = db.execute("SELECT project_id FROM workspaces WHERE id=?", (pid,)).fetchone()[0]
+    assert view.project_list()["projects"][0]["ended_count"] == 3
+    with database(write=True) as db:
+        db.execute("INSERT INTO sessions(id,host,title,origin,created,updated) VALUES('s',?,'t','local',1,1)", (host_id(db),))
+        for rid, end in (("old", 2), ("new", None)):
+            db.execute("INSERT INTO runtimes(id,session_id,epoch,physical_key,name,state,started,observed,ended,detail)"
+                       " VALUES(?,'s','e',?,'n','running',1,1,?,'{}')", (rid, rid, end))
+        db.execute("UPDATE conversations SET title='resumed conversation' WHERE id=?", (resumed,))
+        db.execute("INSERT INTO conversation_executions VALUES(?,'old','p',0)", (resumed,))
+        db.execute("INSERT INTO conversation_executions VALUES(?,'new','p',0)", (resumed,))
+    assert view.project_list()["projects"][0]["ended_count"] == 2
+    first = view.conversation_list(project=pid, limit=1)
+    second = view.conversation_list(project=pid, limit=1, cursor=first["next"])
+    assert [c["id"] for c in first["conversations"] + second["conversations"]] == ended[::-1]
+    assert second["next"] is None
+    assert view.conversation_list(q="resumed conversation")["conversations"] == []
+    with database(write=True) as db:
+        db.execute("UPDATE runtimes SET ended=3,state='stopped' WHERE id='new'")
+    assert view.project_list()["projects"][0]["ended_count"] == 3
+    assert view.conversation_list(project=pid)["conversations"][0]["id"] == resumed
+    with database() as db:
+        assert db.execute("SELECT count(*) FROM conversations WHERE id=? AND archived IS NULL", (resumed,)).fetchone()[0] == 1
+
+
 def test_resume_preview_is_not_resumable_for_a_missing_folder(catalog, monkeypatch):
     import shutil
     a = _repo(catalog / "gone")

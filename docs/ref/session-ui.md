@@ -55,6 +55,8 @@ inside git, so linked worktrees belong to their main repository; otherwise that 
 - **Visibility.** `projects.hidden` 0 visible · 1 hidden by a person · 2 auto-hidden (registered with its last activity over 90 days ago; new
   activity lifts it). `projects.removed` takes it out of the list and settings; a CLI started there afterwards brings it back. Records are never deleted.
 - **Ended list.** A project's 「종료 N」 is its placed, not archived, not running conversations; the archive (보관함) and auto-archive work on conversations.
+  Both the list and count exclude conversations tied to an open runtime as well as hook-reported running conversations.
+  A successful resume therefore leaves the ended list before its first hook; when the runtime ends it returns without deleting history.
   Its ⋯ menu (and settings › Cleanup for every project) archives them in one go — all, or those older than `ended_cleanup_days` (default 7) —
   through `projects_view.archive_ended` (running conversations and ones tied to an open runtime are skipped); the toast's Undo calls
   `unarchive_many` for exactly the moved ids.

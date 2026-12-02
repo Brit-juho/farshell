@@ -331,3 +331,40 @@ def test_resume_launch_follows_the_resume_ends_session_setting(private_policy, m
     assert used == ['exec', 'shell']
     with pytest.raises(Refused, match='invalid_resume_ends_session'):
         catalog.configure({'resume_ends_session': 'no'})
+
+
+@pytest.mark.parametrize('outcome', ['started', 'launch_failed', 'observation_incomplete'])
+def test_resume_updates_ended_visibility_only_after_confirmed_launch(private_policy, monkeypatch, outcome):
+    from session_catalog import lifecycle, placement, projects_view, inventory
+    from session_history import archive, query
+    root, path = native_file(private_policy)
+    path.write_bytes(encoded({'type': 'session_meta', 'payload': {
+        'id': NATIVE, 'cwd': str(private_policy), 'originator': 'codex-tui'}}, context()))
+    source = register('codex', root)
+    archive.scan_source(source)
+    cid = query.listing()['items'][0]['id']
+    monkeypatch.setattr(placement, '_TEMP', ('/fsh-test-temp',))
+    placement.place_conversations()
+    monkeypatch.setattr(projects_view, '_running_native_ids', lambda: set())
+    monkeypatch.setattr(cli_resolve, 'resolve', lambda *args, **kwargs: '/bin/echo')
+    monkeypatch.setattr(policies, 'require_cli', lambda binary: None)
+    import session_names
+    monkeypatch.setattr(session_names, 'allocate', lambda base: 'sample-resumed')
+    monkeypatch.setattr(lifecycle, '_launch_exec', lambda *args: outcome != 'launch_failed')
+    monkeypatch.setattr(lifecycle.tmux_runner, 'set_origin', lambda *args: None)
+    monkeypatch.setattr(inventory, 'observe', lambda: {
+        'complete': outcome != 'observation_incomplete', 'epoch': 'sample-epoch',
+        'sessions': [{'name': 'sample-resumed', 'physical_key': 'sample-key', 'panes': [{'pane_id': '%1'}]}]})
+    assert projects_view.project_list()['projects'][0]['ended_count'] == 1
+    if outcome == 'started':
+        result = lifecycle.resume(cid, 'e' * 32)
+        assert result['state'] == 'started_unverified'
+        assert projects_view.conversation_list()['conversations'] == []
+        assert projects_view.project_list()['projects'][0]['ended_count'] == 0
+        with pytest.raises(Refused, match='conversation_already_running'):
+            lifecycle.resume(cid, 'f' * 32)
+    else:
+        with pytest.raises(Refused, match='launch_needs_review'):
+            lifecycle.resume(cid, 'e' * 32)
+        assert [c['id'] for c in projects_view.conversation_list()['conversations']] == [cid]
+        assert projects_view.project_list()['projects'][0]['ended_count'] == 1
