@@ -19,6 +19,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Group voice and notification settings into five purpose-based pages, make the phone microphone visibility setting searchable, and simplify the recording popup with expandable model details.
 
 ### Fixed
+- **On the phone, holding the terminal a little too long no longer starts text selection.** Selection (word highlight, handles and the Copy bar) used to start after 0.5 s, and a tap that moves the cursor also had to end within 0.5 s, so a slightly long tap turned into a selection. Selection now starts after 1 s, any touch released before that (without moving more than 8 px) is passed to the app as a tap, and Android phones vibrate briefly when selection starts.
 - **Claude worktrees show the correct session location when nested inside another worktree.** Git metadata access verifies the shared Git directory and registration backlinks, including nested Claude worktrees, while private-file browsing remains blocked. A location lookup failure now shows pending information for that location instead of another folder's branch.
 - **Reconnecting restores the whole recent output again.** The saved output was sent one tiny piece per message, so a busy session could need thousands of messages and the oldest part was dropped to fit the send queue. It is now sent as at most four 64 KB messages.
 

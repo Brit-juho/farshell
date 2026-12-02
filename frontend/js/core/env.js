@@ -21,6 +21,13 @@ export function _isCoarsePointer() {
   try { return !!(window.matchMedia && window.matchMedia('(pointer:coarse)').matches); } catch (_) { return false; }
 }
 
+// 터미널 꾹 눌러 선택(term/touch-select.js)과 짧은 탭 전달(term/xterm-setup.js)이 같이 쓰는 기준.
+// 2026-11-28(사용자 요청) — 0.5초였을 때는 탭 인정 시간도 0.5초라 둘 사이 여유가 없었다. 커서를 옮기려고
+// 조금만 오래 눌러도 탭은 버려지고 선택 모드가 켜졌다. 그래서 진입 시간을 1초로 늘리고, 탭은 시간 대신 "선택 모드가
+// 켜지기 전에 뗐는가"로 판정한다(xterm-setup.js). 세션 목록·끌어 옮기기의 꾹 누르기(Fleet.tsx·dnd.js 500ms)는 따로다.
+export const TERM_LONGPRESS_MS = 1000;
+export const TERM_LONGPRESS_MOVE_PX = 8;
+
 window.WS_BASE = WS_BASE;
 window.API_BASE = API_BASE;
 window.isMobile = isMobile;

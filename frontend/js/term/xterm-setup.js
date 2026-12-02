@@ -3,7 +3,7 @@
 // 가능한 배선(GPU 렌더러·복사/링크/터치)까지 여기서 끝내고 {term, fitAddon,
 // searchAddon, wrapper}를 반환한다 — 나머지(WS 연결·탭 DOM)는 session.js가 조립.
 import { get as setting, has as hasSetting } from '../core/settings.js';
-import { isMobile, _isCoarsePointer } from '../core/env.js';
+import { isMobile, _isCoarsePointer, TERM_LONGPRESS_MOVE_PX } from '../core/env.js';
 import { wireClipboard } from './selection.js';
 import { wireLinks } from './links.js';
 import { getVtXtermFont, getVtXtermTheme } from '../theme.js';
@@ -179,20 +179,23 @@ export function createXtermInstance(id) {
     const a11yLayer = wrapper.querySelector('.xterm-accessibility');
     if (a11yLayer) {
       a11yLayer.style.pointerEvents = 'auto';
-      let _tapStart = null; // {x,y,t} — 롱프레스/드래그로 번진 탭은 전달하지 않는다
+      let _tapStart = null; // {x,y} — 꾹 눌러 선택·드래그로 번진 탭은 전달하지 않는다
       a11yLayer.addEventListener('pointerdown', (e) => {
         if (wrapper.classList.contains('vt-term-select-mode')) return;
-        _tapStart = { x: e.clientX, y: e.clientY, t: Date.now() };
+        _tapStart = { x: e.clientX, y: e.clientY };
       });
       a11yLayer.addEventListener('pointerup', (e) => {
         if (wrapper.classList.contains('vt-term-select-mode')) { _tapStart = null; return; }
         const s = _tapStart; _tapStart = null;
         if (!s) return;
         const moved = Math.hypot(e.clientX - s.x, e.clientY - s.y);
-        // 500ms/8px 안쪽이면 "탭"으로 보고 캔버스로 합성 클릭을 전달한다.
-        // 그보다 길거나 크게 움직였으면 브라우저 자체 선택 제스처였을 가능성이
-        // 높아 건드리지 않는다(이미 네이티브 선택이 진행 중일 수 있음).
-        if (Date.now() - s.t > 500 || moved > 8) return;
+        // 꾹 눌러 선택(term/touch-select.js, TERM_LONGPRESS_MS)이 켜지기 전에
+        // 8px 안쪽에서 뗐으면 누른 시간과 상관없이 "탭"으로 보고 캔버스로 합성
+        // 클릭을 전달한다. 선택이 켜졌으면 위의 vt-term-select-mode 검사에서
+        // 이미 걸러진다. 시간으로 따로 자르지 않는 이유: 메인 스레드가 바빠
+        // 선택 타이머가 늦게 돌면 "1초는 지났는데 선택은 아직" 순간이 생기고,
+        // 그때 떼면 탭도 선택도 안 되는 빈 구간이 된다(2026-11-28 실측).
+        if (moved > TERM_LONGPRESS_MOVE_PX) return;
         // S4: 이 동작은 지금까지 **끌 방법이 없었다**(계획서 §3 「마우스 · 선택」).
         // 설정에서 끄면 탭이 앱으로 전달되지 않고 브라우저 기본 동작만 남는다.
         // 매 탭마다 읽는 이유: 설정이 바뀌면 다음 탭부터 바로 적용돼야 하고,

@@ -22,12 +22,11 @@
 // "그 안에서 범위를 어떻게 넓히는가"(핸들 드래그)뿐이다.
 import { setTerminalSelectionMode } from './keybar.js';
 import { activeSessionId } from '../core/store.js';
+import { TERM_LONGPRESS_MS as LONGPRESS_MS, TERM_LONGPRESS_MOVE_PX as LONGPRESS_MOVE_PX } from '../core/env.js';
 
-// dnd.js(레일 드래그 소스)·Fleet.tsx(세션 행 꾹 눌러 메뉴)와 같은 상수 —
-// 사람이 "누르고 있다"고 인지하는 최소 시간대, 탭과 드래그를 가르는 최소
-// 이동 거리. 마우스는 대상이 아니다(데스크톱은 마우스 드래그로 이미 선택된다).
-const LONGPRESS_MS = 500;
-const LONGPRESS_MOVE_PX = 8;
+// 진입 시간·탭과 드래그를 가르는 이동 거리는 짧은 탭 전달(xterm-setup.js)과
+// 같은 값을 써야 둘 사이에 빈 구간이 안 생긴다 — core/env.js 한 곳에 둔다.
+// 마우스는 대상이 아니다(데스크톱은 마우스 드래그로 이미 선택된다).
 
 function cellMetrics(wrapper, term) {
   return {
@@ -201,7 +200,10 @@ export function wireTouchSelect(id, term, wrapper) {
     pressTimer = setTimeout(() => {
       pressTimer = null;
       const cell = pointToCell(wrapper, term, e.clientX, e.clientY);
-      if (cell) enter(cell.row, cell.col);
+      if (!cell) return;
+      enter(cell.row, cell.col);
+      // 손을 떼기 전에 "선택으로 넘어갔다"를 알린다. Android만 지원, iOS Safari는 API가 없어 아무 일도 없다.
+      try { navigator.vibrate?.(15); } catch (_) {}
     }, LONGPRESS_MS);
   });
   wrapper.addEventListener('pointermove', (e) => {
