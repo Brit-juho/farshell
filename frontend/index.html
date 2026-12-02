@@ -482,7 +482,6 @@
         <select id="voice-pin-select" class="vt-select"></select>
       </div>
       <p id="voice-pin-note" class="vt-voice-meta" role="status"></p>
-      <p id="voice-stt-detail" class="vt-voice-meta"></p>
       <p id="voice-record-meta" class="vt-voice-meta"></p>
       <div id="voice-meter" class="vt-voice-meter" hidden role="meter" aria-label="입력 음량" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-i18n-attr="aria-label"></div>
       <p id="voice-partial" class="vt-voice-partial" hidden></p>
@@ -499,9 +498,14 @@
           <button type="button" class="vt-btn lg solid" id="voice-confirm-send" data-i18n>입력</button>
         </div>
       </div>
+      <p class="vt-voice-instructions" data-i18n>말한 내용을 선택한 터미널에 입력하고 Enter를 누릅니다. 전송 전 확인 여부는 「확인 후 전송」 설정에 따릅니다.</p>
       <div class="vt-voice-actions vt-voice-main"><span class="vt-voice-gap"></span><button type="button" class="vt-btn lg" id="voice-panel-record" data-action="voice.record" data-i18n>녹음 시작</button></div>
       <div class="vt-voice-foot">
-        <p class="vt-voice-help" data-i18n>녹음은 이 기기에서, 음성 인식은 서버에서 처리합니다. 인식한 문장은 입력 대상에 Enter와 함께 전송됩니다. 일반 셸이나 위험한 명령은 먼저 확인합니다.</p>
+        <details class="vt-voice-details" id="voice-details">
+          <summary data-i18n>처리 방식 및 모델 상태</summary>
+          <p id="voice-stt-detail" class="vt-voice-meta"></p>
+          <p class="vt-voice-help" data-i18n>이 기기의 마이크로 녹음하고, 연결된 서버에서 말한 내용을 글자로 바꿉니다.</p>
+        </details>
         <button type="button" class="vt-voice-link" data-action="voice.settings" data-i18n>모델 · 음성 설정</button>
       </div>
     </div>

@@ -11,7 +11,7 @@
 import { confirmDialog } from '../../../core/dialog.js';
 import { t } from '../../../core/i18n.js';
 import { historyApi } from '../../../history/api.js';
-import { group, withReady } from '../controls.js';
+import { group, withReady, settingsPages } from '../controls.js';
 
 function node(tag, cls, text) {
   const el = document.createElement(tag);
@@ -29,6 +29,7 @@ export function renderHistorySection() {
   root.append(status, node('p', 'vt-history-meta', t('불러오는 중…')));
   // 섹션을 옮기면 이 노드는 떨어져 나간다 — 그 뒤 도착한 응답은 버린다(떨어진 노드에 그려도 해는 없지만 쓸모도 없다).
   let shown = false;
+  let activePage = 'collection';
   const disposedNow = () => shown && !root.isConnected;
 
   async function action(fn) {
@@ -89,7 +90,7 @@ export function renderHistorySection() {
     }));
     sourceForm.addEventListener('submit', (e) => e.preventDefault());
     collect.append(sourceForm);
-    root.append(group(t('수집'), collect));
+    const collectGroup = group(t('수집'), collect);
 
     // ── 한도 ──
     const limits = node('div');
@@ -100,7 +101,7 @@ export function renderHistorySection() {
     limits.append(gibField(t('복제 수신 한도 (GiB)'), data.replica_quota_bytes / 1024 ** 3, async (gib) => {
       await historyApi('/api/session-history/settings', { body: { replica_quota_bytes: gib * 1024 ** 3 } }); await load();
     }));
-    root.append(group(t('보관 한도'), limits));
+    const limitsGroup = group(t('보관 한도'), limits);
 
     // ── 백업 ──
     const backup = node('div');
@@ -109,7 +110,7 @@ export function renderHistorySection() {
       const result = await historyApi('/api/session-history/download', { body: { backup: true } });
       const link = node('a'); link.href = result.url; link.download = result.filename; document.body.append(link); link.click(); link.remove();
     }));
-    root.append(group(t('백업'), backup));
+    const backupGroup = group(t('백업'), backup);
 
     // ── 복제 ──
     const replication = node('div');
@@ -156,7 +157,7 @@ export function renderHistorySection() {
       identity.textContent = JSON.stringify(await historyApi('/api/session-history/replication/settings', { body: { rotate_key: true } }), null, 2);
     }));
     replication.append(connect);
-    root.append(group(t('다른 맥과 복제'), replication));
+    const replicationGroup = group(t('다른 맥과 복제'), replication);
 
     // ── 고급: 옛 실행 권한 다시 연결 ──
     const advanced = node('div');
@@ -183,7 +184,13 @@ export function renderHistorySection() {
       }));
     }));
     advanced.append(migration);
-    root.append(group(t('고급'), advanced));
+    const advancedDetails = node('details', 'vt-set-details');
+    advancedDetails.append(node('summary', null, t('고급')), advanced);
+    root.append(settingsPages([
+      ['collection', t('수집·용량'), [collectGroup, limitsGroup, advancedDetails]],
+      ['backup', t('백업'), [backupGroup]],
+      ['replication', t('다른 Mac과 동기화'), [replicationGroup]],
+    ], { label: t('대화 보관'), active: activePage, onSelect: (key) => { activePage = key; } }));
   }
   return withReady(root, action(load));
 }

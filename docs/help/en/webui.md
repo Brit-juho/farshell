@@ -109,9 +109,9 @@ Open "Ended N" at the bottom of a repository to see **the conversations that end
   - **Approving**: the first time an agent uses a shared session, an "Agent access request" dialog appears. Read and write are asked separately,
     and a write request also offers "Allow read only". The default choice is Deny, and for a moment after the dialog appears, presses are ignored
     (so keys you were typing don't approve it). Once allowed, that agent keeps access even if it runs `/new` or `/clear`.
-    "Later" (Esc) is a deferral, not a denial. Reopen it from Settings > Permissions > "Waiting for approval" (the number badge on the Settings button is the pending count).
+    "Later" (Esc) is a deferral, not a denial. Reopen it from Settings > Permissions > "Approval request" > "Waiting for approval" (the number badge on the Settings button is the pending count).
   - **Revoking**: in the row menu's "Sharing and permissions…", under "Permissions granted for this session", press "Revoke input only" (keeps read) or "Revoke" for each permission.
-    The full list can be filtered in Settings > Permissions > "Granted access", and recent access is in "Audit log"
+    The full list can be filtered in Settings > Permissions > "Access and connections" > "Granted access", and recent access is in "Log" > "Audit log"
     (what was typed, shown or sent is never recorded — only its length and the first 8 characters of a hash). After a revoke, the agent's next call goes back to waiting for approval.
   - **Limits**: once shared, an agent reads **everything visible on that session's screen**. Don't share if passwords or tokens are visible.
     Read & write means the agent can run commands in that terminal. Text on the screen was printed by that program,
@@ -192,7 +192,7 @@ Hand that path to claude as is. (The upload files button does the same.)
 
 - **Notification and error log.** Notifications and errors that have gone away are kept in the **Log**. Open it from the palette
   (`Cmd+K` → "Log"), the **Details** button on an error card, the message in the bottom bar, the **Errors N** chip that appears in the
-  status bar while you have unseen errors, or on a phone from Settings → Tools → Log. "This screen" is every notification, request and error
+  status bar while you have unseen errors, or on a phone from Settings → Log (under Tools). "This screen" is every notification, request and error
   in this tab; "All screens" is the errors and warnings the server keeps from every device (7 days, up to 20 MB). Click a row to unfold the
   stack, the request path, status and server error code; **Copy for an issue** builds text to paste into an issue. Tokens, cookies and
   passwords are masked before anything is stored, but paths and session names can remain, so check before sharing publicly. Only a logged-in
@@ -200,13 +200,20 @@ Hand that path to claude as is. (The upload files button does the same.)
 
 ---
 
-## 6. Voice bar (bottom right)
+### Settings navigation
 
-Shown only if you installed with voice mode.
+- **Voice and notifications:** Voice input / Read aloud / Model management / Notifications / Desktop voice.
+- **Keymap:** shortcuts grouped by task, search and Show customized shortcuts only.
+- **Permissions:** Approval request / Access and connections / Log. Emergency stop is visible in every subpage.
+- **Conversation archive:** Collection and storage / Backup / Sync with another Mac. Advanced controls are collapsed. Archive limits require Save limit; the header states when a page uses explicit Save or action buttons instead of automatic saving.
 
-- **Voice input**: tap → record → tap again → STT → text typed into the active session
-- **Voice-only mode** (`⋯`): hides the terminal and shows just a big mic, for earphone control
-- **Earphone media keys** (`⋯`): use the earphones' Play/Pause as the record toggle
+## 6. Voice input
+
+The microphone is available when voice support is installed. On a phone it floats over the Terminal tab (or appears in the key bar in focus mode); on a desktop it sits in the activity bar.
+
+- **Voice input**: tap to record, then tap again to stop. Recognition uses the target captured at the start. Review before sending follows Settings → Voice and notifications → Voice input → Confirm before sending.
+- **Voice-only mode**: Settings → Voice and notifications → Desktop voice → Voice-only mode hides the terminal and shows a large mic.
+- **Earphone media keys**: open the command palette and run Earphone media keys to use Play/Pause as the recording toggle. This is off again after a reload.
 - The desktop hotkey is `Ctrl+Shift+M` (while the voice daemon runs). Details in `fsh help voice`
 
 ---

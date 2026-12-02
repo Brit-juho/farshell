@@ -16,12 +16,11 @@ export const TERMINAL_GROUPS = [
       { key: 'terminal.cursorStyle', label: t('커서 모양'), kind: 'select',
         labels: { block: t('블록'), underline: t('밑줄'), bar: t('막대') } },
       { key: 'terminal.cursorBlink', label: t('커서 깜빡임'), kind: 'bool' },
-      // 2026-09-18 — ui/settings-toggles.js가 진작 스토어에 묶어뒀지만
-      // (E2), 그 체크박스가 살던 자리(legacy rail 플라이아웃)가 오늘
-      // 도달 불가능해지며 이 키를 끄고 켤 화면이 아예 없어졌다.
-      { key: 'session.openOnMac', label: t('새 세션을 만들 때 맥 터미널에서도 열기'), kind: 'bool' },
     ],
   },
+  { label: t('세션'), items: [
+    { key: 'session.openOnMac', label: t('새 세션을 만들 때 맥 터미널에서도 열기'), kind: 'bool' },
+  ] },
   {
     label: t('입력 및 선택'),
     items: [
@@ -97,23 +96,27 @@ export const SEARCH_ITEMS = [
   ['terminal', t('새 세션을 만들 때 맥 터미널에서도 열기')], ['terminal', t('앱에 마우스 이벤트 전달')],
   ['terminal', t('드래그하면 자동 복사')], ['terminal', t('터치 탭을 앱에 전달')],
   ['terminal', t('스크린 리더 모드')], ['terminal', t('스크롤백 줄 수')],
+  ['terminal', t('tmux가 아닌 터미널의 클립보드 쓰기 허용(OSC 52)')],
   ['voice', t('웹 푸시 알림')], ['voice', t('완료 알림')], ['voice', t('알림 방식')], ['voice', t('음성 인식 모델')], ['voice', t('내려받은 파일')],
+  ['voice', t('폰 마이크 버튼 표시')], ['voice', t('자동 종료')], ['voice', t('부분 결과 표시')],
   ['voice', t('현재 세션 음성')], ['voice', t('음성 전용 모드')], ['voice', t('확인 후 전송')], ['voice', t('입력 대상')],
   ['agents', t('감지 방법과 정확도')],
   ['accounts', t('기본 계정')], ['accounts', t('계정 사용률')],
-  ['keymap', t('단축키와 터미널 전달')],
+  ['keymap', t('Mac Option 키')], ['keymap', t('단축키 검색')],
   ['appearance', t('스킨')], ['appearance', t('화면 언어')], ['appearance', t('메뉴 크기')], ['appearance', t('파일 뷰어 표시 방식')],
   ['appearance', t('집중 모드')], ['appearance', t('가장자리에 막대 띄우기')], ['appearance', t('개입 표시')], ['appearance', t('가장자리 반응 시간')],
   ['hud', t('상태 막대 칩')], ['hud', t('활동 막대 순서')],
   ['history', t('수집')], ['history', t('보관 한도')], ['history', t('백업')], ['history', t('다른 맥과 복제')],
   ['permissions', t('승인 대기')], ['permissions', t('페어')], ['permissions', t('폴더 점유(lease)')], ['permissions', t('허용된 권한')], ['permissions', t('감사 기록')], ['permissions', t('비상 정지')],
-  ['security', t('로그인과 OTP')], ['security', t('등록 기기')], ['security', t('로그아웃')],
+  ['security', t('로그인')], ['security', t('높은 권한 확인')], ['security', t('등록 기기')], ['security', t('로그아웃')],
   ['update', t('새 버전 확인')], ['update', t('자동 업데이트')], ['update', t('적용 시각')],
-  ['about', t('에이전트 훅')], ['about', t('사용량 공급자')], ['about', t('버전과 진단')], ['about', t('캐시 지우기')],
+  ['about', t('에이전트 훅')], ['about', t('사용량 공급자')], ['about', t('캐시 지우기')],
 ].map(([sectionId, label]) => ({ sectionId, label }));
 
 // 값은 화면에 나오지 않는 검색어 묶음이다. 영어 화면에서는 영어 검색어로 바뀐다.
 export const SEARCH_ALIASES = {
+  [t('로그인')]: t('로그인과 OTP 비밀번호 인증'),
+  [t('단축키 검색')]: t('단축키와 터미널 전달 키맵'),
   [t('글자 크기')]: t('폰트 글꼴 확대 축소'),
   [t('커서 모양')]: t('캐럿'),
   [t('스킨')]: t('테마 색상 컬러'),

@@ -14,9 +14,11 @@ password (web/phone). `fsh authz` in the terminal is read-only.
 - Against slips: focus starts on "Deny", no button reacts for a moment after the window opens, and Esc, the backdrop or X mean "Later", not a decision.
 - A request that includes **elevated access** (raw input, browser JS, ...) is marked clearly, and allowing it needs your password again.
 - Notifications never contain session names or request content.
-- A request closed with "Later" stays. Reopen it from the count badge on the Settings button, or from Settings > Permissions > Waiting for approval.
+- A request closed with "Later" stays. Reopen it from the count badge on the Settings button, or from Settings > Permissions > Approval request > Waiting for approval.
 
 ## Settings > Permissions
+
+Use **Approval request** for pending requests, **Access and connections** for grants, pairs, folder leases and browser adapters, and **Log** for the audit log. **Emergency stop** remains visible in every subpage.
 
 | Section | What it shows |
 |---|---|
@@ -46,7 +48,7 @@ lease; a child started in a worktree gets its own lease on the new worktree.
 - **Advisory**: what an agent does with its own tools, and any other program of the same user account. **A lease is a marker, not a lock** — a process of the same account can ignore it.
 - People are never blocked. Writing inside someone else's lease only leaves a record and a notice.
 - **Commit guard (optional)**: `fsh lease guard install` stops a commit that includes files under someone else's lease and tells you who holds it. If the server cannot be reached it only warns and the commit goes through. An existing pre-commit hook is kept and still runs first.
-- A person releases a lease in Settings > Permissions > Folder lease (API `DELETE /api/authz/leases/{id}`). Revoking a permission also ends the leases taken with it.
+- A person releases a lease in Settings > Permissions > Access and connections > Folder lease (API `DELETE /api/authz/leases/{id}`). Revoking a permission also ends the leases taken with it.
 
 ## pair — two sessions on one job
 
@@ -67,7 +69,7 @@ A program of the same user account can edit the permission store directly — a 
 Agents can open **isolated browser tabs** (a fresh profile - your own Chrome and its logins are never touched) to see and drive the localhost ports FarShell has exposed.
 It is on only if the server's `VT_AUTHZ_ENFORCE` contains `browser` (otherwise `fsh browser` says it is off).
 
-- **Turn it on**: Settings > Permissions > Browser, or `fsh browser enable NAME` - the first time you confirm a consent text. Agents cannot turn it on. An unusable adapter shows why.
+- **Turn it on**: Settings > Permissions > Access and connections > Browser, or `fsh browser enable NAME` - the first time you confirm a consent text. Agents cannot turn it on. An unusable adapter shows why.
 - By default only `about:blank` and **exposed localhost ports** open. Anything else must be in the allowlist (`url_allowlist`) you give when approving; private-network and metadata addresses need the exact IP written down, and `file:`, `chrome:`, `data:` never open. Every navigation, redirect, iframe and the address opened after a click is checked again, and a violation puts the tab back on a blank page.
 - **Running scripts (`browser.js`)** and **cookie, storage and network values (`browser.sensitive`)** are given to nobody by default - they need your approval with your password re-entered. Cookie/storage **values** need an extra «values» condition on top; cookie/auth headers and bodies over 64 KB in the network view are always hidden.
 - A tab belongs to the agent that opened it. Another agent needs a permission that names that tab (or the same pair). Settings and `fsh browser tabs` / `close <id>` list and close every tab.

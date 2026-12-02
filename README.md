@@ -85,8 +85,8 @@ fsh voice-target dev      # lock input to the dev session
 ```
 
 Use `Ctrl+Shift+M` to start and stop recording. Speech is sent as text plus Enter
-to the target session. Select and download a model in Settings → Voice & notifications;
-completion speech (TTS) is configured there and is off by default.
+to the target session. Select and download a model in Settings → Voice and notifications → Model management;
+completion speech (TTS) is under Read aloud and is off by default.
 See [supported platforms](./docs/guide/platforms.md) for hotkey availability.
 
 `fsh restart` restarts the server while keeping the tunnel URL. `fsh stop` stops

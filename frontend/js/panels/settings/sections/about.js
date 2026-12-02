@@ -25,6 +25,12 @@ export function hookWhy(h) {
 const STATE_LABEL = () => ({ ok: t('등록됨'), add: t('미등록'), update: t('다른 경로') });
 
 function hookGroup(tool, detail, health) {
+  if (health?.state === 'absent' || health?.state === 'unreadable') {
+    const box = document.createElement('div'); box.className = 'vt-set-hkgroup';
+    const title = document.createElement('strong'); title.textContent = tool === 'codex' ? t('Codex') : t('Claude Code');
+    box.append(title, statLine(hookWhy(health), health.state === 'unreadable' ? 'warn' : undefined));
+    return { box, bad: health.state === 'unreadable' ? 1 : 0, needsInstall: false };
+  }
   const rows = Object.entries((detail && detail.events) || {});
   const bad = rows.filter(([, st]) => st !== 'ok').length;
   const box = document.createElement('div');
@@ -83,7 +89,12 @@ function hookGroup(tool, detail, health) {
   }
   grid.dataset.collapsible = bad ? '1' : '0';
   if (!bad) grid.dataset.allOk = '1';
-  return { box, bad, count: rows.length };
+  const details = document.createElement('details'); details.className = 'vt-set-details';
+  const summary = document.createElement('summary'); summary.textContent = t('훅 상세 보기');
+  details.append(summary, grid);
+  const more = box.querySelector('.vt-set-hkmore'); if (more) details.append(more);
+  box.append(details);
+  return { box, bad, count: rows.length, needsInstall: bad > 0 };
 }
 
 export function renderAboutSection() {
@@ -100,18 +111,20 @@ export function renderAboutSection() {
   // A0 연동 — 훅이 등록돼 있지 않으면 상태 배지·큐 자동 투입·TTS가 전부 조용히
   // 동작하지 않는다. "왜 아무 일도 안 일어나지"의 1번 원인이라 여기 보여준다.
   const loadHooks = () => vtFetch('/api/hooks/status').then((r) => {
+    if (r?.error === 'unknown') { hooks.replaceChildren(statLine(t('훅 상태를 확인할 수 없습니다.'), 'warn')); return; }
     const tools = r && r.tools ? r.tools : { claude: { events: r && r.events } };
     if (!Object.keys(tools).length) { hooks.replaceChildren(statLine(t('훅 상태를 확인할 수 없습니다.'), 'warn')); return; }
     hooks.textContent = '';
-    let bad = 0;
+    let bad = 0; let needsInstall = false; let checked = 0;
     const groups = [];
     for (const [tool, detail] of Object.entries(tools)) {
       const g = hookGroup(tool, detail, r && r.health && r.health[tool]);
-      bad += g.bad;
+      bad += g.bad; needsInstall ||= g.needsInstall;
+      if (r?.health?.[tool]?.state !== 'absent') checked++;
       groups.push(g.box);
     }
     // 맨 위 한 줄: 전체 상태 + 마지막 점검 시각(서버 자동 점검이 켜져 있을 때).
-    const top = statLine(bad ? t('훅 {n}개에 문제가 있습니다', { n: bad }) : t('모든 훅이 정상입니다'), bad ? 'warn' : 'ok');
+    const top = statLine(bad ? t('훅 {n}개에 문제가 있습니다', { n: bad }) : checked ? t('모든 훅이 정상입니다') : t('점검할 에이전트가 없습니다.'), bad ? 'warn' : checked ? 'ok' : undefined);
     top.classList.add('vt-set-hooktop');
     if (r && r.checkedAt) {
       const when = document.createElement('span');
@@ -122,7 +135,7 @@ export function renderAboutSection() {
       top.appendChild(when);
     }
     hooks.append(top, ...groups);
-    if (bad) {
+    if (needsInstall) {
       const box = document.createElement('div');
       box.className = 'vt-set-note vt-set-hooknote';
       box.dataset.state = 'warn';

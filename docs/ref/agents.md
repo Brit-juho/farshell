@@ -563,3 +563,7 @@ HOME/state/run/config/workspace/tmux. Fake CLI mode has no external network; liv
 requires explicit provider-network access. Only standalone native executables are copied
 into its bin directory. Production credential directories remain denied. The companion
 HTTP/browser check refuses live-login sandboxes and records fixture results separately.
+
+### Hook diagnostics display
+
+Settings > About and diagnostics excludes an absent CLI configuration from missing-hook counts. An unreadable configuration is shown as one inspection failure, without an installation suggestion. Per-event hook details are collapsed so summaries and recovery actions remain accessible.

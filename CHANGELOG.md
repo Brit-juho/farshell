@@ -10,6 +10,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Changed
+
+- Align English labels, command examples and the in-app guide with the current UI; update Korean and English help paths together, including voice, permission and conversation archive navigation.
+
+- Organize shortcut, permission and history settings by task; add shortcut filtering, correct save-mode and security guidance, distinguish unused agents from hook failures, and repair settings search destinations.
+
+- Group voice and notification settings into five purpose-based pages, make the phone microphone visibility setting searchable, and simplify the recording popup with expandable model details.
+
 ---
 
 ## [2.15.2] — 2026-11-27

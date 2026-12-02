@@ -75,7 +75,6 @@ export function renderVoiceInput() {
   sttError.classList.add('vt-vm-error');
   sttError.hidden = true;
   frag.append(sttRow, sttLine, sttError);
-  frag.appendChild(Object.assign(el('div', 'vt-set-subhead', t('음성 인식 모델'))));
 
   const labelOf = (id) => {
     const all = cat ? [...(cat.models || []), ...(cat.unsupported || [])] : [];
@@ -497,7 +496,7 @@ export function renderVoiceInput() {
 
   const manageGroup = group(t('내려받은 파일'), manageEl);
   // 호출부가 구역 순서를 정할 수 있게 둘로 나눠 돌려준다.
-  const input = group(t('음성 입력(받아쓰기)'), frag);
+  const input = group(t('음성 인식 모델'), frag);
   const ready = Promise.allSettled([reload(), refreshStatus(), refreshManage()]);
   return { input, manage: manageGroup, ready };
 }

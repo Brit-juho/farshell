@@ -1060,3 +1060,21 @@ details[open] > summary > .vt-mcp-chev { transform:none; }
 .vt-set-spin { flex:none; width:14px; height:14px; border:2px solid var(--color-line-strong, var(--color-line)); border-top-color:var(--color-txt); border-radius:50%; animation:vt-set-spin .8s linear infinite; }
 @keyframes vt-set-spin { to { transform:rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .vt-set-spin { animation:none; } }
+
+/* 음성 설정: 목적별 메뉴. 좁은 화면에서도 줄바꿈해 모든 메뉴를 바로 찾는다. */
+.vt-set-subnav, .vt-voice-settings-nav { display:flex; flex-wrap:wrap; gap:calc(var(--spacing) * 2); margin-block:calc(var(--spacing) * 4); }
+.vt-set-sublink, .vt-voice-settings-link { min-height:44px; padding:calc(var(--spacing) * 2) calc(var(--spacing) * 3); border:0; border-bottom:2px solid transparent; background:transparent; color:var(--color-sub); font:inherit; cursor:pointer; }
+.vt-set-sublink:hover, .vt-voice-settings-link:hover { background:var(--color-state-hover); color:var(--color-txt); }
+.vt-set-sublink[aria-current], .vt-voice-settings-link[aria-current] { border-bottom-color:var(--color-acc); color:var(--color-txt); font-weight:var(--weight-semibold); }
+.vt-set-subpage[hidden], .vt-voice-settings-page[hidden] { display:none; }
+
+.vt-set-sublink:active, .vt-voice-settings-link:active { background:var(--color-state-press); }
+
+.vt-set-details { margin-block:calc(var(--spacing) * 4); }
+.vt-set-details > summary { min-height:44px; align-content:center; cursor:pointer; color:var(--color-sub); }
+.vt-set-filters { display:flex; flex-wrap:wrap; gap:calc(var(--spacing) * 3); align-items:center; margin-block:calc(var(--spacing) * 4); }
+.vt-set-filters > .vt-input { flex:1 1 12em; min-width:0; }
+.vt-set-filters > .vt-set-row { flex:1 1 14em; }
+.vt-set-group[hidden], .vt-set-row[hidden] { display:none; }
+
+.vt-set-save { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }

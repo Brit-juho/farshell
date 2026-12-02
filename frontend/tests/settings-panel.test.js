@@ -705,13 +705,13 @@ test('보안 — 설정 변경 UI(입력·버튼)를 두지 않는다', async ()
   assert.strictEqual(content.querySelector('button'), null);
 });
 
-test('보안 — 승격을 쓰는 경로가 아직 없다는 설명이 함께 나온다', async () => {
+test('보안 — 중요한 작업의 비밀번호 재확인 안내가 나온다', async () => {
   const { document } = await openSecurity({ elevation: { elevated: false, elevated_until: 0, unused: true } });
   const row = Array.from(document.querySelectorAll('.vt-set-secrow'))
     .find((r) => r.querySelector('.vt-set-label').firstChild.textContent === '승격 세션');
   assert.ok(row);
   assert.strictEqual(row.querySelector('.vt-set-secstate').textContent, '승격 안 됨');
-  assert.ok(row.querySelector('.vt-set-help').textContent.includes('승격을 요구하는 조작이 아직 없어'));
+  assert.ok(row.querySelector('.vt-set-help').textContent.includes('자동 업데이트 설정 변경'));
 });
 
 test('보안 — 승격 중이면 남은 시간을 분으로 보여준다', async () => {
@@ -774,7 +774,7 @@ test('모양 — 기본 스킨 9개가 #theme-row 칩으로 나온다', async ()
 });
 
 
-test('모양 — 첫 묶음(스킨)도 다른 묶음과 같은 .vt-set-group 이라 위 여백·제목 모양이 공용 규칙 하나다', async () => {
+test('모양 — 자주 쓰는 설정을 먼저 두고 스킨은 마지막 공용 묶음으로 표시한다', async () => {
   // 2026-11-10 실기기 — 스킨 제목이 떠 있는 .vt-set-label 이라 머리 줄에 붙어 다른 섹션보다 위 여백이 좁았다.
   const { document, P } = await build({});
   P.showSettings();
@@ -782,8 +782,8 @@ test('모양 — 첫 묶음(스킨)도 다른 묶음과 같은 .vt-set-group 이
   const content = document.querySelector('.vt-set-content');
   const first = content.querySelector('.vt-set-intro').nextElementSibling;
   assert.ok(first.classList.contains('vt-set-group'), `첫 묶음이 group() 이어야 한다: ${first.className}`);
-  assert.strictEqual(first.querySelector('.vt-set-group-title').textContent, '스킨');
-  assert.ok(first.querySelector('#theme-row'), '스킨 칩이 그 묶음 안에 있다');
+  assert.strictEqual(first.querySelector('.vt-set-group-title').textContent, '언어');
+  assert.ok(content.querySelector('.vt-set-group:last-child #theme-row'), '스킨은 마지막 묶음에 있다');
   assert.strictEqual(content.querySelectorAll(':scope > .vt-set-label').length, 0, '묶음 밖에 떠 있는 제목이 없다');
 });
 
@@ -1076,4 +1076,89 @@ test('집중 모드 미리보기 — 가장자리 띠와 알약이 토글을 따
   assert.strictEqual(pill().hidden, true);
   assert.match(foot(), /알약을 띄우지 않습니다/);
   assert.strictEqual(fm.querySelector('.vt-setpv-fm').getAttribute('role'), 'img');
+});
+
+
+test('음성 하위 메뉴는 한 화면만 열고 검색 대상이 속한 메뉴를 드러낸다', async () => {
+  const { document, P } = await build();
+  P.showSettings(); sectionButton(document, '음성 및 알림').click(); await flush();
+  const pages = [...document.querySelectorAll('.vt-voice-settings-page')];
+  const links = [...document.querySelectorAll('.vt-voice-settings-link')];
+  assert.equal(pages.length, 5);
+  assert.deepEqual(pages.filter((p) => !p.hidden).map((p) => p.id), ['vt-voice-settings-input']);
+  assert.ok(pages[0].contains(rowByLabel(document, '폰 마이크 버튼 표시')));
+  links[2].click();
+  assert.deepEqual(pages.filter((p) => !p.hidden).map((p) => p.id), ['vt-voice-settings-models']);
+  assert.equal(links[2].getAttribute('aria-current'), 'page');
+  assert.equal(links[0].hasAttribute('aria-current'), false);
+  document.querySelector('.vt-voice-settings-pages').vtRevealTarget(rowByLabel(document, '폰 마이크 버튼 표시'));
+  assert.equal(pages[0].hidden, false);
+  assert.equal(pages[2].hidden, true);
+});
+
+
+test('미사용 CLI는 훅 오류 수에 넣지 않고 읽기 실패는 별도 문제로 표시한다', async () => {
+  for (const state of ['absent', 'unreadable']) {
+    const { document, P } = await build({ hooks: {
+      tools: { claude: { events: { Stop: 'add', PreToolUse: 'add' } } },
+      health: { claude: { state } },
+    } });
+    P.showSettings(); sectionButton(document, '정보 및 진단').click(); await flush();
+    const hooks = document.querySelector('.vt-set-hooks');
+    assert.equal(hooks.querySelectorAll('.vt-set-hookrow').length, 0);
+    assert.equal(hooks.querySelector('.vt-set-hooknote'), null);
+    assert.match(hooks.textContent, state === 'absent' ? /점검할 에이전트가 없습니다/ : /훅 1개에 문제가 있습니다/);
+  }
+});
+
+test('키맵은 분류하고 검색·사용자 변경 필터를 함께 적용한다', async () => {
+  const { document, P, K } = await build();
+  await K.setDelivery('search', 'terminal');
+  P.showSettings(); sectionButton(document, '키맵').click(); await flush();
+  const filter = rowByLabel(document, '변경한 항목만 보기').querySelector('[role="switch"]'); filter.click();
+  const visible = () => [...document.querySelectorAll('.vt-set-group .vt-set-row')].filter((row) => !row.hidden);
+  assert.equal(visible().length, 1); assert.ok(visible()[0].textContent.includes('스크롤백 검색'));
+  const search = document.querySelector('[aria-label="단축키 검색"]');
+  search.value = '없는 단축키'; search.dispatchEvent(new document.defaultView.Event('input'));
+  assert.equal(visible().length, 0);
+  assert.equal([...document.querySelectorAll('.vt-set-note')].find((el) => el.textContent === '조건에 맞는 단축키가 없습니다.').hidden, false);
+  search.value = ''; search.dispatchEvent(new document.defaultView.Event('input'));
+  visible()[0].querySelector('.vt-set-reset').click(); await flush(); await flush();
+  assert.equal(K.getBinding('search').isDefault, true);
+  assert.equal(document.querySelector('[aria-label="단축키 검색"]').value, '');
+  assert.equal(document.querySelectorAll('.vt-set-group:not([hidden])').length, 0);
+});
+
+test('누락됐던 설정을 검색하면 실제 항목에 포커스한다', async () => {
+  for (const query of ['OSC 52', 'Mac Option', '높은 권한', '로그인과 OTP', '단축키 검색']) {
+    const { document, P } = await build(); P.showSettings();
+    const input = document.querySelector('.vt-set-search-input'); input.value = query;
+    input.dispatchEvent(new document.defaultView.Event('input'));
+    const result = document.querySelector('.vt-set-search-result'); assert.ok(result, query);
+    result.click(); for (let i = 0; i < 8; i++) await flush();
+    assert.notEqual(document.activeElement, document.querySelector('.vt-set-title'), query);
+    if (query === '단축키 검색') assert.equal(document.activeElement.tabIndex, 0);
+  }
+});
+
+test('대화 보관은 수동 적용을 안내하고 검색한 하위 메뉴를 연다', async () => {
+  const { document, P } = await build({ fetchExtra: (u) => u.includes('/api/session-history/status')
+    ? Promise.resolve({ ok: true, json: async () => ({ sources: [], replication: [], checkpoints: [], quota_bytes: 20 * 1024 ** 3, replica_quota_bytes: 50 * 1024 ** 3 }) }) : null });
+  P.showSettings(); sectionButton(document, '대화 보관').click(); for (let i = 0; i < 8; i++) await flush();
+  assert.match(document.querySelector('#vt-set-save').textContent, /저장·실행 버튼/);
+  assert.equal(document.querySelectorAll('.vt-set-subpage:not([hidden])').length, 1);
+  assert.equal(document.querySelector('.vt-set-details').open, false);
+  const input = document.querySelector('.vt-set-search-input'); input.value = '백업';
+  input.dispatchEvent(new document.defaultView.Event('input')); document.querySelector('.vt-set-search-result').click();
+  for (let i = 0; i < 8; i++) await flush();
+  assert.equal(document.querySelector('.vt-set-subpage:not([hidden])').getAttribute('aria-label'), '백업');
+});
+
+
+test('훅 점검 시간 초과를 정상 등록 상태로 표시하지 않는다', async () => {
+  const { document, P } = await build({ hooks: { error: 'unknown', reason: 'check_timeout', events: {} } });
+  P.showSettings(); sectionButton(document, '정보 및 진단').click(); await flush();
+  const hooks = document.querySelector('.vt-set-hooks');
+  assert.match(hooks.textContent, /훅 상태를 확인할 수 없습니다/);
+  assert.equal(hooks.querySelector('.vt-set-hkgroup'), null);
 });

@@ -90,17 +90,18 @@ export function renderVoiceSection() {
     off: t('확인 없이 바로 입력'), shell: t('일반 셸이면 확인'), on: t('항상 확인'),
   }), t('확인하면 인식 결과를 고쳐서 입력할 수 있습니다. 「일반 셸이면 확인」은 Claude·Codex 같은 AI 에이전트 화면에는 바로 입력하고, 일반 셸이나 알 수 없는 화면에는 먼저 확인합니다. rm -rf, sudo, curl | sh, git push --force 같은 위험한 명령은 「확인 없이 바로 입력」이 아니면 항상 확인합니다.'),
     { scope: scopeOf('voice.confirm'), key: 'voice.confirm' });
-  vm.input.prepend(
+  const inputSettings = document.createDocumentFragment();
+  inputSettings.append(
     row(t('입력 현황'), statusBtn),
     row(t('입력 대상'), pinWrap, t('이 기기에서 음성이 들어갈 세션입니다. 고정하면 다른 세션을 보고 있어도 그 세션으로 입력하고, 세션이 없어지면 다른 곳으로 보내지 않고 녹음을 막습니다.')),
     confirmRow);
   // 녹음 중 처리 — 서버가 녹음 시작에 읽는다(녹음 중에 바꾸면 다음 녹음부터). 파일 한 번 전송(폴백) 경로에는 없다.
-  vm.input.append(
+  inputSettings.append(
     row(t('자동 종료'), boolControl('voice.autoStop'),
       t('말이 끝나고 1초 동안 조용하면 녹음을 자동으로 끝내고 전송합니다. 말을 시작하지 않으면 끝내지 않습니다.'),
       { scope: scopeOf('voice.autoStop'), key: 'voice.autoStop' }),
     row(t('폰 마이크 버튼 표시'), boolControl('voice.phoneMicButton'),
-      t('폰에서 터미널 위에 떠 있는 마이크 버튼과, 집중 모드 키바의 마이크 키를 보입니다. 끄면 숨기고, 녹음은 이 설정 화면의 「녹음 시작」으로 할 수 있습니다. 이 기기에만 적용됩니다.'),
+      t('끄면 폰의 떠 있는 마이크 버튼과 집중 모드 마이크 키를 숨깁니다. 「음성 상태 열기」에서 계속 녹음할 수 있습니다. 이 기기에만 적용됩니다.'),
       { scope: scopeOf('voice.phoneMicButton'), key: 'voice.phoneMicButton' }),
     row(t('부분 결과 표시'), boolControl('voice.partialResults'),
       t('녹음하는 동안 인식 중인 문장을 흐리게 미리 보여 줍니다. 입력은 녹음이 끝난 뒤 최종 결과로만 합니다. 서버의 음성 인식을 더 씁니다.'),
@@ -136,6 +137,45 @@ export function renderVoiceSection() {
   const activeTmux = activeSess && (activeSess.tmuxName || activeSess.tmux_name);
   if (activeTmux) _voiceClientsCleanup = mountClients(clientsHost, activeTmux, activeSess && activeSess.remote, activeSessionId());
 
-  frag.append(group(t('알림'), notif), sessionVoice.element, defaults.element, vm.input, vm.manage, group(t('데스크톱 음성'), desk));
+  const nav = document.createElement('nav');
+  nav.className = 'vt-voice-settings-nav';
+  nav.setAttribute('aria-label', t('음성 및 알림'));
+  const sections = [
+    ['input', t('음성 입력'), [group(t('음성 입력'), inputSettings)]],
+    ['playback', t('음성 읽어주기'), [sessionVoice.element, defaults.element]],
+    ['models', t('모델 관리'), [vm.input, vm.manage]],
+    ['notifications', t('알림'), [group(t('알림'), notif)]],
+    ['desktop', t('데스크톱 음성'), [group(t('데스크톱 음성'), desk)]],
+  ];
+  const entries = sections.map(([id, title, nodes]) => {
+    const panel = document.createElement('section');
+    panel.id = `vt-voice-settings-${id}`;
+    panel.className = 'vt-voice-settings-page';
+    panel.setAttribute('aria-label', title);
+    panel.append(...nodes);
+    const button = document.createElement('button');
+    button.type = 'button'; button.className = 'vt-voice-settings-link';
+    button.textContent = title; button.setAttribute('aria-controls', panel.id);
+    nav.appendChild(button);
+    return { panel, button };
+  });
+  const select = (entry) => {
+    for (const item of entries) {
+      item.panel.hidden = item !== entry;
+      if (item === entry) item.button.setAttribute('aria-current', 'page');
+      else item.button.removeAttribute('aria-current');
+    }
+  };
+  for (const entry of entries) entry.button.addEventListener('click', () => select(entry));
+  select(entries[0]);
+  const pages = document.createElement('div');
+  pages.className = 'vt-voice-settings-pages';
+  pages.append(...entries.map((entry) => entry.panel));
+  // 검색 결과로 이동할 때 숨겨진 하위 메뉴부터 연다.
+  pages.vtRevealTarget = (target) => {
+    const entry = entries.find((item) => item.panel.contains(target));
+    if (entry) select(entry);
+  };
+  frag.append(nav, pages);
   return withReady(frag, pushReady, sessionVoice.ready, defaults.ready, vm.ready);
 }

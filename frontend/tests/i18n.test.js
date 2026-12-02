@@ -83,3 +83,28 @@ test('core/i18n.js: 전역이 없으면 원문', async () => {
   assert.strictEqual(mod.lang(), 'ko');
   assert.strictEqual(mod.t('{n}개', { n: 3 }), '3개');
 });
+
+test('실제 한·영 가이드는 음성 단축키와 현재 메뉴 경로를 안내한다', async () => {
+  const { importFresh } = require('./helpers/vm-esm');
+  const source = fs.readFileSync(path.join(__dirname, '../js/locales/en.js'), 'utf8');
+  const dictionary = JSON.parse(source.slice(source.indexOf('{'), source.lastIndexOf('}') + 1));
+  for (const lang of ['ko', 'en']) {
+    const w = load(lang, '<div id="topbar"></div>', dictionary);
+    w.fitAndResize = () => {};
+    const guide = await importFresh(path.join(__dirname, '../js/term/guide-view.js'), doms.at(-1).getInternalVMContext(), new Map());
+    guide.showGuide();
+    const panel = w.document.getElementById('vt-guide');
+    const rows = [...panel.querySelectorAll('.vt-guide-row')];
+    const byKey = (key) => rows.find((row) => row.querySelector('.vt-gr-key').textContent === w.vtT(key));
+    assert.match(byKey('맥 핫키').textContent, /Ctrl\+Shift\+M/);
+    assert.match(byKey('붙여넣기').textContent, /Ctrl\+Shift\+V/);
+    assert.equal(byKey('핸즈프리'), undefined);
+    assert.match(byKey('스킨 변경').textContent, lang === 'en' ? /Settings → Appearance → Skin/ : /설정 → 모양 → 스킨/);
+    if (lang === 'en') {
+      assert.doesNotMatch(panel.textContent, /[가-힣]/);
+      assert.equal(w.vtT('대화 보관'), 'Conversation archive');
+      assert.equal(w.vtT('fsh voice-bind <claude|codex> <대화 ID>'), 'fsh voice-bind <claude|codex> <conversation ID>');
+      assert.doesNotMatch(panel.textContent, /recording and transcribing in a loop/);
+    }
+  }
+});
