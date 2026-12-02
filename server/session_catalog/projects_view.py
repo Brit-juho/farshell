@@ -33,9 +33,13 @@ def _running_native_ids() -> set[str]:
 
 
 def _not_running(running):
-    """지금 돌고 있는 대화를 SQL에서 뺀다(파이썬에서 거르면 쪽 넘김이 짧아지거나 건너뛴다)."""
+    """열린 실행과 훅의 대화를 SQL에서 뺀다(쪽 넘김·개수·정리가 같은 기준을 쓴다)."""
     ids = sorted(i for i in running if isinstance(i, str))[:500]
-    return (f" AND c.native_id NOT IN ({','.join('?' * len(ids))})", ids) if ids else ('', [])
+    clause = (' AND NOT EXISTS(SELECT 1 FROM conversation_executions e JOIN runtimes r ON r.id=e.runtime_id'
+              ' WHERE e.conversation_id=c.id AND r.ended IS NULL)')
+    if ids:
+        clause += f" AND c.native_id NOT IN ({','.join('?' * len(ids))})"
+    return clause, ids
 
 
 def project_list(include_hidden: bool = False) -> dict:
@@ -150,9 +154,7 @@ def archive_ended(project: str | None = None, older_than_days: int | None = None
                                         or not 0 <= older_than_days <= 3650):
         raise Refused('invalid_days', 400)
     now = time.time()
-    where = ["c.placement='placed'", 'c.deleted IS NULL', 'c.parent_native_id IS NULL', 'c.archived IS NULL',
-             'NOT EXISTS(SELECT 1 FROM conversation_executions e JOIN runtimes r ON r.id=e.runtime_id'
-             ' WHERE e.conversation_id=c.id AND r.ended IS NULL)']
+    where = ["c.placement='placed'", 'c.deleted IS NULL', 'c.parent_native_id IS NULL', 'c.archived IS NULL']
     args: list = []
     if project:
         where.append('w.project_id=?')
