@@ -698,6 +698,7 @@ CONFIG_KEY_EXEMPT = {
     "VT_CONFIG",          # 어느 설정 파일을 읽을지 고르는 키(그 파일 안에 적을 수 없다)
     "VT_DIR", "VT_BIN", "VT_DEFAULTS", "VT_SERVER",  # fsh가 스스로 채운다
     "VT_TUNNEL_EVENT", "VT_TUNNEL_MAIN_URL",  # 훅에 넘기는 값(입력이 아니라 출력)
+    "VT_TUNNEL_WATCHDOG_CHILD",  # 워치독이 부른 `fsh tunnel restart` 표시(워치독 중복 기동 방지)
     "VT_WORKSPACE_PATH", "VT_ACCESS_SPEC", "VT_E2E",  # 테스트·격리 전용
     # 스크립트 내부 변수 — 설정이 아니다
     "VT_ENV_BOUNDARY_KEYS", "VT_ENV_BOUNDARY_FIXED", "VT_ENV_FILE_CLEARED_KEYS",

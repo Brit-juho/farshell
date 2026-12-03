@@ -57,6 +57,9 @@ _t_en_lookup() {
     'Cloudflare 명명 터널 시작 중 (name={name} → {host})...') _T_OUT='Starting Cloudflare named tunnel (name={name} -> {host})...' ;;
     'Cloudflare 익명 터널 시작 중 (이메일 관문: {mail})...') _T_OUT='Starting Cloudflare quick tunnel (email gate: {mail})...' ;;
     'Cloudflare 익명 터널 시작 중...') _T_OUT='Starting Cloudflare anonymous tunnel...' ;;
+    'Cloudflare에 연결됨 ({n})') _T_OUT='connected to Cloudflare ({n})' ;;
+    'Cloudflare와 끊김') _T_OUT='disconnected from Cloudflare' ;;
+    'Cloudflare와 끊김 ({m}분째)') _T_OUT='disconnected from Cloudflare (for {m} min)' ;;
     'Codex hooks.json 의 FarShell 중복 훅 제거') _T_OUT='Removing duplicate FarShell hooks from Codex hooks.json' ;;
     'Codex 훅') _T_OUT='Codex hooks' ;;
     'DNS 라우팅 실패 — 도메인이 Cloudflare DNS인지 확인') _T_OUT='DNS routing failed — check that the domain is on Cloudflare DNS' ;;
@@ -334,6 +337,7 @@ _t_en_lookup() {
     '명명 터널 시작 실패 — 익명 터널로 fallback') _T_OUT='Couldn'\''t start the named tunnel; falling back to an anonymous tunnel' ;;
     '명명 터널 제거') _T_OUT='Remove named tunnel' ;;
     '명명 터널: {url}') _T_OUT='Named tunnel: {url}' ;;
+    '명명 터널이 Cloudflare 계정에 없습니다 — fsh tunnel setup 으로 다시 만드세요') _T_OUT='The named tunnel no longer exists in your Cloudflare account — recreate it with fsh tunnel setup' ;;
     '모드 변경: {mode}. 터널·URL은 그대로입니다. 이전에 통과한 사람은 다시 인증해야 합니다.') _T_OUT='Mode changed: {mode}. The tunnel and URL are unchanged. Anyone who already got through must verify again.' ;;
     '모드:    ') _T_OUT='Mode:     ' ;;
     '모드:       ') _T_OUT='Mode:        ' ;;
@@ -352,6 +356,7 @@ _t_en_lookup() {
     '미설치 — 프런트엔드 빌드에 필요. macOS: '\''brew install node'\'', Linux: nodejs.org') _T_OUT='not installed — needed to build the frontend. macOS: '\''brew install node'\'', Linux: nodejs.org' ;;
     '미설치 — 회사망 등에서 SSH로 원격 접속 시 필요. https://tailscale.com/download') _T_OUT='not installed — needed for SSH access from restricted networks. https://tailscale.com/download' ;;
     '미연동 — 비밀번호만으로 새 기기도 접속 가능 (등록 기기 {n}개). '\''fsh otp setup'\''') _T_OUT='not enabled — new devices can sign in with the password alone ({n} device(s) registered). '\''fsh otp setup'\''' ;;
+    '바로 고치려면 fsh tunnel restart (익명 터널은 주소가 바뀝니다)') _T_OUT='To fix it now: fsh tunnel restart (an anonymous tunnel gets a new address)' ;;
     '범위 밖 거절 {n}건 (legacy_token_scope)') _T_OUT='{n} refused as out of scope (legacy_token_scope)' ;;
     '범위 밖 거절 {n}건 (최근 24h): {path} — {ua}. unix socket(fsh 명령) 또는 로그인으로 옮기세요') _T_OUT='{n} refused as out of scope (last 24h): {path} — {ua}. Move it to the unix socket (fsh command) or a login' ;;
     '범위 밖 거절 없음 (최근 24h)') _T_OUT='No out-of-scope refusals (last 24h)' ;;
@@ -494,7 +499,7 @@ _t_en_lookup() {
     '실행 중 (Ctrl+Shift+M)') _T_OUT='running (Ctrl+Shift+M)' ;;
     '실행 중 (URL 확인 불가 — ngrok 에이전트 API 무응답)') _T_OUT='running (URL unavailable — the ngrok agent API isn'\''t responding)' ;;
     '실행 중 (port {port})') _T_OUT='running (port {port})' ;;
-    '실행 중 (좀비 재연결 자동 감지)') _T_OUT='running (auto-detects zombie reconnects)' ;;
+    '실행 중 (끊긴 터널 자동 재시작)') _T_OUT='running (restarts a disconnected tunnel)' ;;
     '실행 중 — 응답이 없으면 진단을 남기고 자동 재시작') _T_OUT='Running — saves diagnostics and restarts automatically if the server stops responding' ;;
     '실행 중이 아님 → fsh restart 로 다시 띄우세요') _T_OUT='Not running → start it again with fsh restart' ;;
     '실행 중이지만 일부 작업이 막혀 있음 (port {port})') _T_OUT='Running, but some work is stuck (port {port})' ;;
@@ -526,6 +531,7 @@ _t_en_lookup() {
     '에이전트 훅 등록 상태') _T_OUT='Agent hook registration' ;;
     '엔터를 눌러 닫기') _T_OUT='Press Enter to close' ;;
     '여기서 fsh ssh --add-key "<붙여넣은 값>" 실행') _T_OUT='then run here: fsh ssh --add-key "<pasted value>"' ;;
+    '연결:       ') _T_OUT='Link:        ' ;;
     '연결됨 ({ip}) — '\''fsh ssh'\''로 원격 SSH 접속 명령 안내') _T_OUT='connected ({ip}) — '\''fsh ssh'\'' prints the remote SSH command' ;;
     '연동하려면:') _T_OUT='To enable:' ;;
     '열려 있는 터널') _T_OUT='Open tunnels' ;;
@@ -592,6 +598,7 @@ _t_en_lookup() {
     '인증:    ') _T_OUT='Auth:     ' ;;
     '인증:       ') _T_OUT='Auth:        ' ;;
     '인터넷 어디서나 도달 가능 (인증으로 보호)') _T_OUT='reachable from anywhere on the internet (protected by authentication)' ;;
+    '인터넷이 연결되지 않아 자동 재시작을 미루는 중') _T_OUT='No internet connection — holding the automatic restart' ;;
     '일을 받고 있음 (/api/health/ready)') _T_OUT='Accepting work (/api/health/ready)' ;;
     '임시 파일 생성 실패: {path}') _T_OUT='Couldn'\''t create temp file: {path}' ;;
     '자가 시험 실패 — 소켓을 서비스하지 않습니다(토큰으로만 동작): {reason}') _T_OUT='Self-test failed — the socket is not served (token only): {reason}' ;;
@@ -640,6 +647,7 @@ _t_en_lookup() {
     '지원되지 않는 --network 범위: {mode}') _T_OUT='Unsupported --network scope: {mode}' ;;
     '지원되지 않는 action: '\''{a}'\'' (지원: voice)') _T_OUT='Unsupported action: '\''{a}'\'' (supported: voice)' ;;
     '지원하지 않는 터미널: '\''{val}'\''') _T_OUT='Unsupported terminal: '\''{val}'\''' ;;
+    '직전 자동 재시작 뒤 잠시 기다리는 중') _T_OUT='Waiting a little after the last automatic restart' ;;
     '진단하려는 그 pane에서 직접 실행하세요 — 이 명령이 그 자리의') _T_OUT='Run this in the pane you want to diagnose — it reads that' ;;
     '차단 도구: {tools}...') _T_OUT='Blocked tools: {tools}...' ;;
     '찾지 못함 — 이 CLI로 한 대화는 이어서 시작할 수 없습니다') _T_OUT='Not found — conversations from this CLI can'\''t be resumed' ;;
@@ -667,7 +675,7 @@ _t_en_lookup() {
     '터널 URL 대기 시간 초과. 로그: {log}') _T_OUT='Timed out waiting for the tunnel URL. Log: {log}' ;;
     '터널 생성: {name}') _T_OUT='Creating tunnel: {name}' ;;
     '터널 수: ') _T_OUT='Tunnels:  ' ;;
-    '터널 워치독 시작 (좀비 재연결 자동 감지)') _T_OUT='Tunnel watchdog started (detects zombie reconnects)' ;;
+    '터널 워치독 시작 (끊긴 터널 자동 재시작)') _T_OUT='Tunnel watchdog started (restarts a disconnected tunnel)' ;;
     '터널 워치독 시작 실패. 로그: {log}') _T_OUT='Couldn'\''t start the tunnel watchdog. Log: {log}' ;;
     '터널 워치독 실행 중 (PID {pid})') _T_OUT='Tunnel watchdog is running (PID {pid})' ;;
     '터널 워치독 중지 상태 — 시작 중...') _T_OUT='Tunnel watchdog is stopped — starting it...' ;;

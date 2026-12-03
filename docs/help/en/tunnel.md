@@ -7,7 +7,7 @@ Use these commands to check status, handle exceptions, and publish other local a
 fsh tunnel list                      # every open tunnel (main + extra ports)
 fsh tunnel status                    # tunnel provider, mode (anonymous/named) and run state
 fsh tunnel restart                   # force a new tunnel even in a zombie-reconnect state (no response)
-fsh tunnel watchdog                  # check/start the daemon that detects zombie reconnects
+fsh tunnel watchdog                  # check/start the daemon that restarts a disconnected tunnel
                                      #   (starts automatically with fsh start; auto-restarts on detection)
 fsh tunnel hook                      # check the URL-change hook and run it now (fsh help tunnel-hook)
 ```

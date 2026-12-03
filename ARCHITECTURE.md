@@ -129,7 +129,7 @@ the WebSocket endpoints (`/ws/{id}` and `/ws-notify` in `routes/pty.py`,
 | File | Responsibility |
 |---|---|
 | `tunnel.py` | Cloudflare Tunnel status detection |
-| `tunnel_watchdog.py` | Detects cloudflared's zombie-reconnect state (process alive, QUIC control stream dead) → auto-restarts the tunnel |
+| `tunnel_watchdog.py` | Watches the main cloudflared's connection count (`/ready`) and `Tunnel not found` → auto-restarts a disconnected tunnel (waits while offline, backs off) |
 | `server_watchdog.py` | Reads `/api/health/ready`; after repeated failures saves an incident bundle and runs `fsh restart` ([reliability](./docs/ref/reliability.md)) |
 | `resilience/` | Named thread pools with deadlines, `TimedLock`, `proc.run`, mount detection, path breaker, scan worker + quarantine, watch thread, health verdicts ([reliability](./docs/ref/reliability.md)) |
 | `tunnel_registry.py` | Registry of extra-port tunnels opened via `fsh tunnel expose` |

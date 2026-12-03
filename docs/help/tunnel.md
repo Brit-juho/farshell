@@ -7,7 +7,7 @@
 fsh tunnel list                      # 열려 있는 터널 전부 (메인 + 추가 포트)
 fsh tunnel status                    # 터널 제공자·모드(익명/명명)·실행 상태
 fsh tunnel restart                   # 좀비 재연결(응답 없음) 상태여도 강제로 새 터널 기동
-fsh tunnel watchdog                  # 좀비 재연결 자동 감지 데몬 상태 확인/시작
+fsh tunnel watchdog                  # 끊긴 터널 자동 재시작 데몬 상태 확인/시작
                                      #   (fsh start 시 자동 기동, 감지하면 자동 restart)
 fsh tunnel hook                      # URL 변경 훅 확인 + 즉시 실행 (fsh help tunnel-hook)
 ```
