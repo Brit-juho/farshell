@@ -10,6 +10,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Fixed
+- **A tunnel that lost Cloudflare is restarted again.** The tunnel watchdog looked for reconnect-failure wording that current cloudflared (2026.x) no longer prints, so it never fired: on 2026-12-03 the public address of two Macs was dead for hours (`Unauthorized: Tunnel not found`) while `fsh status` still showed the tunnel as running. The watchdog now reads cloudflared's own connection count (`/ready` on its local metrics address, taken from the main tunnel's log) and restarts the tunnel when it stays at 0 for 5 minutes (`VT_TUNNEL_WATCHDOG_NOT_READY_SEC`), or at once when Cloudflare reports an anonymous tunnel as deleted. It does not restart while the Mac cannot reach Cloudflare (a restart then would only throw the old address away), it never restarts a named tunnel that no longer exists in the account, and repeated restarts back off from 2 to 30 minutes. The old wording check remains only for when the metrics address is unknown. It also still called the old `bin/vt` (removed on 2026-09-10), so even a detected failure could not restart anything; it now calls `bin/fsh`. Its restart timeout went from 60 to 240 seconds, so it no longer cuts off `fsh tunnel restart` while that waits for the new address before handing publishing to the background.
+- **`fsh status` shows whether the tunnel is actually connected.** A new `Link:` line under Cloudflare says connected / disconnected (for N minutes), and why an automatic restart is being held.
+
 ---
 
 ## [2.15.2] — 2026-11-27

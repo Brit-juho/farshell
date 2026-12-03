@@ -352,6 +352,13 @@ _server_health_summary() {
   VT_WATCHDOG_PROBE_TIMEOUT="${1:-3}" "$VT_PYTHON" "$VT_DIR/server/server_watchdog.py" --summary 2>/dev/null
 }
 
+# 메인 cloudflared가 Cloudflare에 실제로 붙어 있는가(server/tunnel_watchdog.py --summary). PID가 살아
+# 있어도 연결을 잃고 재연결만 반복할 수 있다(2026-12-03 M1·M5가 몇 시간 그 상태였는데 status는 ✓였다).
+# 줄: READY <n|unknown> / DOWN <초> / WAIT <network_down|backoff> / NAMED_MISSING.
+_tunnel_link_summary() {
+  "$VT_PYTHON" "$VT_DIR/server/tunnel_watchdog.py" --summary 2>/dev/null
+}
+
 # 메인 터널 시작. 성공 시 URL 변경 훅 실행 + 좀비 재연결 감시 데몬 기동 (설정된 경우에만).
 _start_tunnel() {
   _start_tunnel_impl "$@"
@@ -384,7 +391,11 @@ _tunnel_restart() {
   local rc=$?
   if [ $rc -eq 0 ]; then
     _run_tunnel_hook start
-    [ "$(_tunnel_provider)" = "cloudflare" ] && _start_tunnel_watchdog
+    # 워치독이 부른 재시작이면 워치독을 또 띄우지 않는다. macOS pgrep은 자기 조상 프로세스를 결과에서
+    # 빼므로, pid 파일을 잃은 상태에서는 부른 워치독을 못 찾고 하나를 더 띄웠다(2026-12-03 격리 시험).
+    if [ "$(_tunnel_provider)" = "cloudflare" ] && [ "${VT_TUNNEL_WATCHDOG_CHILD:-}" != "1" ]; then
+      _start_tunnel_watchdog
+    fi
     echo "  ✓ $(_t '재시작 완료')"
   else
     echo "  ✗ $(_t '재시작 실패')"
@@ -392,8 +403,8 @@ _tunnel_restart() {
   return $rc
 }
 
-# 터널 좀비 재연결 감시 데몬. 로그에 재연결 실패가 짧은 시간에 몰리면
-# _tunnel_restart를 자동 호출한다 (server/tunnel_watchdog.py).
+# 터널 감시 데몬. cloudflared의 연결 상태(/ready)가 오래 0이거나 Cloudflare가 익명 터널을 지우면
+# (Tunnel not found) _tunnel_restart를 자동 호출한다 (server/tunnel_watchdog.py).
 _start_tunnel_watchdog() {
   if _is_running tunnel-watchdog; then
     return 0
@@ -412,7 +423,7 @@ _start_tunnel_watchdog() {
   echo $! > "$PID_DIR/tunnel-watchdog.pid"
   sleep 0.5
   if _is_running tunnel-watchdog; then
-    echo "✓ $(_t '터널 워치독 시작 (좀비 재연결 자동 감지)')"
+    echo "✓ $(_t '터널 워치독 시작 (끊긴 터널 자동 재시작)')"
   else
     echo "  ⚠ $(_t '터널 워치독 시작 실패. 로그: {log}' log="$WATCHDOG_LOG")"
   fi
@@ -5789,6 +5800,7 @@ cmd_status() {
   local voice_status; voice_status="✗ $(_t '중지')"
   local clip_status; clip_status="✗ $(_t '중지')"
   local watchdog_status; watchdog_status="✗ $(_t '중지')"
+  local tunnel_link="" tunnel_link_note=""
   local tmux_status; tmux_status="✗ $(_t '없음')"
 
   local _health="" _ready=""
@@ -5820,6 +5832,32 @@ cmd_status() {
       url=$(_quick_tunnel_url_from_log "$TUNNEL_LOG")
     fi
     tunnel_status="✓ PID $tunnel_pids — $url"
+    if [ "$(_tunnel_provider)" = "cloudflare" ]; then
+      local _tsum _tready _tdown
+      _tsum="$(_tunnel_link_summary)"
+      _tready="$(printf '%s\n' "$_tsum" | sed -n 's/^READY //p' | head -1)"
+      _tdown="$(printf '%s\n' "$_tsum" | sed -n 's/^DOWN //p' | head -1)"
+      case "$_tready" in
+        ''|unknown) ;;
+        0)
+          if [ -n "$_tdown" ]; then
+            tunnel_link="✗ $(_t 'Cloudflare와 끊김 ({m}분째)' m="$((_tdown / 60))")"
+          else
+            tunnel_link="✗ $(_t 'Cloudflare와 끊김')"
+          fi
+          if printf '%s\n' "$_tsum" | grep -qx 'NAMED_MISSING'; then
+            tunnel_link_note="$(_t '명명 터널이 Cloudflare 계정에 없습니다 — fsh tunnel setup 으로 다시 만드세요')"
+          elif printf '%s\n' "$_tsum" | grep -qx 'WAIT network_down'; then
+            tunnel_link_note="$(_t '인터넷이 연결되지 않아 자동 재시작을 미루는 중')"
+          elif printf '%s\n' "$_tsum" | grep -qx 'WAIT backoff'; then
+            tunnel_link_note="$(_t '직전 자동 재시작 뒤 잠시 기다리는 중')"
+          else
+            tunnel_link_note="$(_t '바로 고치려면 fsh tunnel restart (익명 터널은 주소가 바뀝니다)')"
+          fi
+          ;;
+        *) tunnel_link="✓ $(_t 'Cloudflare에 연결됨 ({n})' n="$_tready")" ;;
+      esac
+    fi
   fi
 
   # D9: Tailscale 상태 (회사망 등에서 fsh ssh로 접속하는 경로)
@@ -5842,7 +5880,7 @@ cmd_status() {
   fi
 
   if _is_running tunnel-watchdog; then
-    watchdog_status="✓ $(_t '실행 중 (좀비 재연결 자동 감지)')"
+    watchdog_status="✓ $(_t '실행 중 (끊긴 터널 자동 재시작)')"
   fi
 
   if "${TMUX_BASE[@]}" list-sessions 2>/dev/null | grep -q .; then
@@ -5870,6 +5908,10 @@ cmd_status() {
   echo "  Cloudflare:"
   echo "    $(_t '설치:       ')$tunnel_installed"
   echo "    $(_t '실행:       ')$tunnel_status"
+  if [ -n "$tunnel_link" ]; then
+    echo "    $(_t '연결:       ')$tunnel_link"
+    [ -n "$tunnel_link_note" ] && echo "                $tunnel_link_note"
+  fi
   if [ -n "${VT_TUNNEL_NAME:-}" ] && [ -n "${VT_TUNNEL_HOSTNAME:-}" ]; then
     echo "    $(_t '모드:       ')$(_t '명명 (named)') → $VT_TUNNEL_HOSTNAME"
   else

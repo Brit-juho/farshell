@@ -81,7 +81,7 @@ fsh tunnel auto 3000 on|off        # turn auto re-expose on/off for an exposed p
 fsh tunnel list                   # list all open tunnels (main + extra ports), with mode and PIN-failure count
 fsh tunnel hook                   # check + immediately run the URL-change hook (fsh help tunnel-hook)
 fsh tunnel restart                # force a new tunnel even in a zombie-reconnect (unresponsive) state + rerun the hook
-fsh tunnel watchdog               # check/start the zombie-reconnect auto-detection daemon (normally auto-started by fsh start/voice/mobile)
+fsh tunnel watchdog               # check/start the daemon that restarts a disconnected tunnel (normally auto-started by fsh start/voice/mobile)
 fsh watchdog status               # server watchdog: ready verdict, stuck work/locks, scan quarantine, recent incident bundles
 fsh watchdog check                # read /api/health/ready once and print it (JSON)
 fsh watchdog unquarantine         # clear the folders left out of scans because they stopped responding
