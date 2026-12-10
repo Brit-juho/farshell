@@ -118,6 +118,15 @@ def test_netstat_ib_uses_the_link_row_of_en_interfaces_only():
     assert "lo0" not in got and "utun3" not in got and "awdl0" not in got
 
 
+def test_macos_network_counters_do_not_resolve_addresses(monkeypatch):
+    monkeypatch.setattr(S.platform_utils, "IS_MACOS", True)
+    def run(args):
+        assert args == ["netstat", "-ibn"], "통계 수집은 DNS 조회로 기한을 소진하지 않는다"
+        return NETSTAT_IB
+    monkeypatch.setattr(S, "_run", run)
+    assert S.read_net()["en0"] == (81732707499, 27434579922)
+
+
 def test_net_rates_sum_common_interfaces_and_handle_counter_reset():
     prev = {"en0": (1000, 100), "en1": (500, 50)}
     cur = {"en0": (3000, 300), "en1": (400, 80), "en2": (9, 9)}     # en1 rx는 줄었다(재설정) → 0
