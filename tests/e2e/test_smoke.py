@@ -1712,7 +1712,7 @@ def test_사이드바_내용_검색은_진행을_보이고_범위_안_변경에_
     d.mkdir(exist_ok=True)
     (d / "a.txt").write_text("stale-needle one\n")
     (d / "b.txt").unlink(missing_ok=True)
-    page.evaluate("() => window.getAction('dir.show')()")
+    _open_dock(page, "파일")
     try:
         path = page.locator(".vt-ft-path")
         path.wait_for(timeout=15000)
@@ -2827,7 +2827,7 @@ def test_집중_모드_가장자리_노출은_칸_크기를_바꾸지_않아_WS_
             ("left", (3, 450), "wb", 0), ("top", (720, 3), "title", 1), ("bottom", (720, base["vh"] - 3), "status", 2),
         ):
             page.mouse.move(x, y)
-            page.wait_for_timeout(500)
+            page.wait_for_function(f"(key) => ({_FOCUS_SHAPE})()[key]", arg=chrome, timeout=5000)
             s = page.evaluate(_FOCUS_SHAPE)
             assert s["reveal"] == [f"vt-reveal-{edge}"], (edge, s)
             assert s[chrome], f"{edge}: 막대가 보여야 한다 {s}"

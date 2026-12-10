@@ -5,7 +5,7 @@
 
   macOS   CPU  `host_statistics`(ctypes, libSystem) — 실패하면 `top -l 2`
           RAM  `sysctl hw.memsize`(처음 한 번) + `vm_stat`
-          NET  `netstat -ib`(en* 인터페이스의 링크 행)
+          NET  `netstat -ibn`(en* 인터페이스의 링크 행)
           GPU  `ioreg -c IOAccelerator`의 `Device Utilization %`(sudo 불필요, 전용 VRAM이 없어 사용률만, GPU_INTERVAL마다)
   Linux   CPU  /proc/stat 두 번의 차이
   WSL2    RAM  /proc/meminfo(MemTotal − MemAvailable)
@@ -122,7 +122,7 @@ def parse_vm_stat(text: str, total: int) -> Optional[tuple[int, int]]:
 
 
 def parse_netstat_ib(text: str) -> dict[str, tuple[int, int]]:
-    """macOS `netstat -ib` → {en*: (rx_bytes, tx_bytes)}. 인터페이스마다 주소 행이 여럿이라
+    """macOS `netstat -ibn` → {en*: (rx_bytes, tx_bytes)}. 인터페이스마다 주소 행이 여럿이라
     `<Link#N>` 행(인터페이스 자체의 카운터) 하나만 쓴다."""
     out: dict[str, tuple[int, int]] = {}
     for line in text.splitlines()[1:]:
@@ -294,7 +294,7 @@ def read_gpu() -> Optional[dict]:
 
 def read_net() -> dict[str, tuple[int, int]]:
     if platform_utils.IS_MACOS:
-        out = _run(["netstat", "-ib"])
+        out = _run(["netstat", "-ibn"])
         return parse_netstat_ib(out) if out else {}
     text = _read_file("/proc/net/dev")
     return usable_net(parse_proc_net_dev(text)) if text else {}
