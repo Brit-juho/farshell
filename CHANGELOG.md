@@ -10,6 +10,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+---
+
+## [2.15.3] — 2026-12-10
+
 ### Changed
 
 - Align English labels, command examples and the in-app guide with the current UI; update Korean and English help paths together, including voice, permission and conversation archive navigation.
