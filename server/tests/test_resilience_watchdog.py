@@ -119,3 +119,29 @@ def test_summary_shows_watchdog_running_while_status_file_is_missing(run_dir, mo
     finally:
         held.close()
     assert "WATCHDOG on fsh starting" in out
+
+
+def test_plist_runs_server_at_normal_priority_with_homebrew_path(tmp_path, monkeypatch):
+    import plistlib
+    out = tmp_path / "agent.plist"
+    wd.write_plist(str(out))
+    data = plistlib.loads(out.read_bytes())
+    # Background 면 다시 띄운 서버가 우선순위 4로 묶여 부하 중에 응답하지 못한다.
+    assert data["ProcessType"] == "Standard"
+    path = data["EnvironmentVariables"]["PATH"].split(":")
+    assert path[-4:] == ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+    assert all(p.startswith("/") for p in path)
+
+
+def test_disk_path_uses_on_disk_spelling(tmp_path):
+    real = tmp_path / "GitHub" / "w.py"
+    real.parent.mkdir()
+    real.write_text("")
+    lower = tmp_path / "github" / "w.py"
+    if not lower.exists():
+        pytest.skip("대소문자를 가리는 파일 시스템")
+    assert wd._disk_path(lower).endswith("/GitHub/w.py")
+
+
+def test_disk_path_falls_back_when_missing(tmp_path):
+    assert wd._disk_path(tmp_path / "nope.py") == str((tmp_path / "nope.py").resolve())
