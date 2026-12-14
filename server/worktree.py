@@ -30,6 +30,7 @@ import git_safe
 import mcp_env
 import session_names
 import tmux_runner
+import worktree_links
 from resilience import mounts as res_mounts, proc as res_proc, scan as res_scan
 from resilience.locks import TimedLock
 # 순수 파서는 worktree_parse.py로 옮겼다. **이름은 여기 그대로 남긴다** —
@@ -153,14 +154,14 @@ def _is_within(child: Path, parent: Path) -> bool:
 
 def _status_summary(path: Path) -> tuple[int, int, dict]:
     """(ahead, behind, changed). 세션 목록의 위치 요약(session_context)과 같은 정의다: 바뀐 파일 수는 status 줄 수
-    (추적 안 하는 파일 포함), +/−는 HEAD 기준 numstat, ahead/behind는 같은 status 호출의 헤더.
+    (추적 안 하는 파일 포함, FarShell이 건 node_modules 링크는 뺌 — worktree_links), +/−는 HEAD 기준 numstat, ahead/behind는 같은 status 호출의 헤더.
     예전에는 여기만 shortstat(추적 파일만)과 별도 rev-list를 써서 같은 트리가 두 화면에서 다른 숫자를 보였다."""
     from routes.git import _collect_status
     data = _collect_status(path, top=path)
     if data.get("error") or not data.get("repo"):
         return 0, 0, {"files": 0, "add": 0, "del": 0}
     return (int(data.get("ahead") or 0), int(data.get("behind") or 0),
-            {"files": len(data.get("files") or []), "add": int(data.get("insertions") or 0), "del": int(data.get("deletions") or 0)})
+            {"files": len(worktree_links.drop_own_link(path, data.get("files") or [])), "add": int(data.get("insertions") or 0), "del": int(data.get("deletions") or 0)})
 
 
 # --- 세션 매핑 -----------------------------------------------------------------
@@ -854,30 +855,13 @@ def open_worktree(wt_id: str) -> dict:
 
 def _own_node_modules_link(path: Path, repo: Path) -> Path | None:
     """워크트리 최상위 `node_modules`가 만들기 때 FarShell이 건 링크면 그 경로, 아니면 None.
-
-    `.gitignore`의 `node_modules/`(끝 슬래시)는 디렉터리에만 맞아 심볼릭 링크는 `?? node_modules`로 잡힌다 —
-    그래서 삭제가 매번 409로 막혀 사람이 force로 밀게 되고, 진짜 미커밋 변경을 지키는 보호가 무력해졌다.
-    알아보는 조건: 심볼릭 링크이고, 가리키는 곳이 메인 저장소의 `node_modules`(만들기가 거는 바로 그 경로)이며,
-    git이 그 경로를 추적하지 않는다. 사람이 다른 곳을 가리키게 바꾼 링크나 실제 폴더는 여기 걸리지 않는다."""
-    link = path / "node_modules"
-    if not link.is_symlink():
-        return None
-    try:
-        target = Path(os.readlink(link))
-    except OSError:
-        return None
-    if not target.is_absolute():
-        target = link.parent / target
-    expected = repo / "node_modules"
-    try:
-        if target != expected and target.resolve() != expected.resolve():
-            return None
-    except OSError:
+    판정은 worktree_links(레일·세션 위치 변경 수와 같은 규칙) + git이 그 경로를 추적하지 않음."""
+    if not worktree_links.points_to_main_node_modules(path, repo):
         return None
     rc, out, _ = _git(["ls-files", "-z", "--", "node_modules"], cwd=path)
     if rc != 0 or out.strip(b"\0"):
         return None
-    return link
+    return path / "node_modules"
 
 
 def delete_worktree(wt_id: str, *, force: bool = False, kill_sessions: bool = False) -> dict:

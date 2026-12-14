@@ -515,3 +515,40 @@ def test_delete_new_branch_keeps_branch_with_new_commits(tmp_path):
     _git(["checkout", "-q", "main"], repo)
     worktree._delete_new_branch(repo, "feat/k", base)
     assert worktree._branch_sha(repo, "feat/k") is not None
+
+
+def _changed_counts(dest):
+    """레일(_status_summary 경유 목록)과 세션 위치 표시(session_context)의 바뀐 파일 수."""
+    import session_context
+    worktree.invalidate_cache()
+    rail = next(w for w in worktree.list_worktrees(force=True) if w["path"] == str(dest))["changed"]["files"]
+    return rail, session_context._read(str(dest))["changed"]["files"]
+
+
+def test_change_count_skips_own_node_modules_link(tmp_path):
+    """FarShell이 건 링크는 변경 수에 안 잡힌다. 진짜 변경은 그대로, 남의 링크는 센다."""
+    repo = _repo_with_ignored_node_modules(tmp_path / "repoCnt")
+    r = worktree.create_worktree({
+        "repo": str(repo), "base": "main", "name": "cnt", "nodeModules": "symlink", "env": "none", "agent": None,
+    })
+    dest = pathlib.Path(r["worktree"]["path"])
+    assert _changed_counts(dest) == (0, 0)
+
+    (dest / "work.txt").write_text("x")
+    assert _changed_counts(dest) == (1, 1)
+    (dest / "work.txt").unlink()
+
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    (dest / "node_modules").unlink()
+    (dest / "node_modules").symlink_to(other)
+    assert _changed_counts(dest) == (1, 1)
+
+
+def test_change_count_main_repo_unaffected(tmp_path):
+    """메인 워크트리의 `?? node_modules`(링크)는 FarShell 것이 아니므로 센다."""
+    repo = _init_repo(tmp_path / "repoMain")
+    other = tmp_path / "nm-elsewhere"
+    other.mkdir()
+    (repo / "node_modules").symlink_to(other)
+    assert _changed_counts(repo.resolve()) == (1, 1)

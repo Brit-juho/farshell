@@ -13,6 +13,7 @@ from collections import OrderedDict
 from pathlib import Path
 
 import fsguard
+import worktree_links
 from resilience import mounts as res_mounts, pools as res_pools
 from routes.git import _collect_status, _git
 
@@ -160,7 +161,8 @@ def _read(cwd: str) -> dict:
             "branch": data.get("branch"),
             # 같은 status 호출의 헤더 값이라 추가 비용이 없다(예전에는 계산하고 버렸다).
             "ahead": int(data.get("ahead") or 0), "behind": int(data.get("behind") or 0),
-            "changed": {"files": len(data["files"]),
+            # FarShell이 만들기 때 건 node_modules 링크는 변경으로 세지 않는다(레일 _status_summary와 같은 규칙).
+            "changed": {"files": len(worktree_links.drop_own_link(top, data["files"])),
                         "add": data.get("insertions", 0),
                         "del": data.get("deletions", 0)}}
 
