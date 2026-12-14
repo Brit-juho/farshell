@@ -6,6 +6,7 @@ import { row, statLine, toast, group, withReady, boolControl, selectControl } fr
 import { scopeOf } from '../../../core/settings.js';
 import { bindPinSelect } from '../../../voice/target-pin.js';
 import { renderVoiceInput, cleanupVoiceModels } from './voice-models.js';
+import { renderNotifyRules } from './notify-rules.js';
 import { togglePush, refreshPushLabel } from '../../../pushui.js';
 import { getAction } from '../../../core/dom.js';
 import { t } from '../../../core/i18n.js';
@@ -15,6 +16,7 @@ import { t } from '../../../core/i18n.js';
 let _voiceClientsCleanup = null;
 let _voiceSessionCleanup = null;
 let _voicePinCleanup = null;
+let _notifyRulesCleanup = null;
 
 /** 이 섹션을 떠날 때(다른 탭·패널 닫기) 반드시 불러야 폴링 타이머가 안 샌다.
  *  settings.js의 rerender/onClose가 부른다. */
@@ -22,6 +24,7 @@ export function cleanupVoiceClients() {
   if (_voiceClientsCleanup) { _voiceClientsCleanup(); _voiceClientsCleanup = null; }
   _voiceSessionCleanup?.(); _voiceSessionCleanup = null;
   _voicePinCleanup?.(); _voicePinCleanup = null;
+  _notifyRulesCleanup?.(); _notifyRulesCleanup = null;
   cleanupVoiceModels();  // 모델 받기 진행 폴링
 }
 
@@ -67,6 +70,11 @@ export function renderVoiceSection() {
       toast(r.ok ? t('발송됨 · 구독 {n}건', { n: r.sent }) : t('발송 실패'));
     } catch (e) { toast(e.message || t('발송 실패'), 'error'); }
   });
+
+  // 2. 푸시 알림 규칙 — 종류별 켜기/끄기 · 생략 조건(notify-rules.js, 서버 notify_rules.py)
+  _notifyRulesCleanup?.();
+  const notifyRules = renderNotifyRules();
+  _notifyRulesCleanup = notifyRules.cleanup;
 
   _voiceSessionCleanup?.();
   const sessionVoice = renderSessionVoice();
@@ -144,7 +152,7 @@ export function renderVoiceSection() {
     ['input', t('음성 입력'), [group(t('음성 입력'), inputSettings)]],
     ['playback', t('음성 읽어주기'), [sessionVoice.element, defaults.element]],
     ['models', t('모델 관리'), [vm.input, vm.manage]],
-    ['notifications', t('알림'), [group(t('알림'), notif)]],
+    ['notifications', t('알림'), [group(t('알림'), notif), notifyRules.element]],
     ['desktop', t('데스크톱 음성'), [group(t('데스크톱 음성'), desk)]],
   ];
   const entries = sections.map(([id, title, nodes]) => {

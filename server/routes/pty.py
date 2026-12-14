@@ -777,13 +777,21 @@ async def on_task_complete(session_id: str, summary: str, audio: bytes):
         except Exception:
             dead.add(ws)
     notify_clients -= dead
-    if not notify_clients:
-        try:
-            import push
-            if push.available():
-                await asyncio.to_thread(push.send, tr("작업 완료"), tr("터미널에서 확인하세요"), "/")
-        except Exception as e:
-            logger.warning("web push 발송 실패: %s", e)
+    # 푸시 생략 조건은 설정 규칙(notify_rules, `notify.donePush`/`notify.doneSkip`)을 따른다 — 기본은 그 세션을
+    # 보고 있는 화면이 있을 때만 생략. 예전처럼 `/ws-notify` 연결 하나(숨은 탭)가 모든 푸시를 막지 않는다.
+    try:
+        import notify_rules
+        import push
+        info = session_store.get(session_id)
+        tmux_name = info.tmux_name if info else None
+        rule = await asyncio.to_thread(notify_rules.read, "done")
+        ok, why = notify_rules.decide("done", sessions=[tmux_name], connected=lambda: bool(notify_clients), rule=rule)
+        if not ok:
+            logger.info("작업 완료 푸시 생략 — %s", why)
+        elif push.available():
+            await asyncio.to_thread(push.send, tr("작업 완료"), tr("터미널에서 확인하세요"), "/")
+    except Exception as e:
+        logger.warning("web push 발송 실패: %s", e)
 
 
 @router.websocket("/ws-notify")

@@ -5687,5 +5687,16 @@ window.__VT_I18N = {
   "전역 statusLine이 명령 형식이 아니라 감쌀 수 없습니다": "The global statusLine is not a command, so it cannot be wrapped",
   "전역 statusLine이 명령 형식이 아니라 수집할 수 없습니다": "The global statusLine is not a command, so usage cannot be collected",
   "전역 ~/.claude/settings.json의 statusLine을 FarShell 수집 스크립트로 감쌉니다. 원래 statusLine은 그대로 실행되고, 사용량 값만 따로 기록됩니다. 바꾸기 전 settings.json.vtbak으로 백업합니다.": "Wraps the statusLine in the global ~/.claude/settings.json with the FarShell collection script. Your original statusLine still runs unchanged; only the usage values are recorded separately. A backup is saved as settings.json.vtbak first.",
-  "전역 설정을 읽지 못했습니다": "Could not read the global settings"
+  "전역 설정을 읽지 못했습니다": "Could not read the global settings",
+  "접근 요청": "Access requests",
+  "항상 보냄": "Always send",
+  "보고 있는 세션이면 생략": "Skip if the session is being viewed",
+  "연결된 화면이 있으면 생략": "Skip if any screen is connected",
+  "푸시 알림 규칙": "Push notification rules",
+  "{kind} 생략 조건": "{kind}: when to skip",
+  "에이전트가 권한 · 질문 답을 기다릴 때 보냅니다.": "Sent when an agent is waiting for a permission or an answer.",
+  "터미널 출력이 멈춰 작업이 끝난 것으로 보일 때 보냅니다.": "Sent when terminal output stops and the task looks finished.",
+  "에이전트가 다른 세션 사용 · 메시지 · 권한 승인을 요청할 때 보냅니다.": "Sent when an agent asks for approval to use another session, send a message or get a permission.",
+  "구독한 모든 기기에 같이 적용됩니다. 「보고 있는 세션이면 생략」은 그 세션을 화면에 띄우고 최근 3분 안에 입력한 기기가 있을 때만 보내지 않습니다. 세션과 묶이지 않은 접근 요청은 그렇게 보고 있는 화면이 하나라도 있으면 생략합니다.": "Applies to every subscribed device. \"Skip if the session is being viewed\" holds a notification back only when a device has that session on screen, in focus, with input in the last 3 minutes. Access requests that are not tied to a session are skipped when any screen is being viewed that way.",
+  "승인 대기 작업 완료 접근 요청 알림 끄기 생략 항상 보냄 보고 있는 세션 연결된 화면": "waiting for approval task done access request notification turn off skip always send viewed session connected screen"
 };
