@@ -17,6 +17,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Fixed
 
 - Server watchdog launchd agent: run at normal priority instead of `Background` (a restarted server inherited the low priority and answered slowly), pass a fixed Homebrew-aware `PATH` so `fsh restart` finds `cloudflared`, and use the on-disk spelling of the script path. Re-run `fsh watchdog agent install` to refresh an existing agent.
+- Agent turn checkpoints: with a split index, staged edits and staged new files are no longer missing from a snapshot (the file list is now taken against the temporary index); a `turn-end` that waited behind another job keeps its own turn number and «trusted start» verdict instead of taking the next turn's; old checkpoint refs of deleted worktrees and of repositories switched off are now removed by the usual age rules (a sweep 5 minutes after start, every 6 hours and right after switching a repository on or off), instead of staying forever.
 
 ---
 

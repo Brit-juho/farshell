@@ -239,6 +239,24 @@ def test_works_without_git_identity_with_forced_signing_and_split_index(repo):
     assert state(repo) == before
 
 
+def test_split_index_keeps_staged_changes_and_staged_new_files(repo):
+    # split index 경로는 임시 인덱스를 HEAD에서 읽는다. 대상 목록을 사용자 인덱스와 견주면 「스테이징했고 작업 파일 = 인덱스」인
+    # 수정과 스테이징한 새 파일이 빠져 스냅샷에 HEAD 내용이 남았다(목록은 임시 인덱스와 견줘야 한다).
+    g(repo, "config", "core.splitIndex", "true")
+    g(repo, "update-index", "--split-index")
+    (repo / "a.txt").write_text("a2-staged\n")
+    (repo / "staged-new.txt").write_text("s\n")
+    g(repo, "add", "a.txt", "staged-new.txt")
+    g(repo, "rm", "-q", "--cached", "b.txt")             # 인덱스에서만 지움(작업 파일은 남음 → 추적 안 됨으로 담긴다)
+    state(repo)
+    before = state(repo)
+    r = cap(repo, timeout=20)
+    assert r["status"] == "ok", r
+    assert g(repo, "show", f"{r['commit']}:a.txt") == "a2-staged\n"
+    assert tree_files(repo, r["commit"]) == {".gitignore", "a.txt", "b.txt", "staged-new.txt"}
+    assert state(repo) == before
+
+
 def test_linked_worktrees_get_different_keys_and_are_independent(repo, tmp_path):
     wt = tmp_path / "wt"
     g(repo, "worktree", "add", "-q", "-b", "feat", str(wt))

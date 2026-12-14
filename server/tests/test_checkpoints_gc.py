@@ -105,3 +105,80 @@ def test_foreign_refs_and_objects_are_left_alone(repo, monkeypatch):
 
 def test_not_a_repo_returns_zero(tmp_path):
     assert checkpoints.gc(tmp_path) == {"deleted": 0, "kept": 0}
+
+
+# --- 저장소 전체 정리(`gc_repo`) — 캡처가 더는 안 오는 곳(지운 worktree·끈 저장소)에도 기한 규칙을 적용한다 ---------------
+
+
+def key_of(repo):
+    return checkpoints.repo_key(repo)["key"]
+
+
+def all_refs(repo):
+    return g(repo, "for-each-ref", "--format=%(refname)", "refs/fsh/").split()
+
+
+def test_gc_repo_expires_refs_of_a_deleted_worktree_by_the_age_rule(repo, tmp_path):
+    wt = tmp_path / "wt"
+    g(repo, "worktree", "add", "-q", "-b", "feat", str(wt))
+    (wt / "w.txt").write_text("w")
+    gone = checkpoints.capture(wt, kind="turn-end", sess_key=SESS)
+    assert gone["status"] == "ok"
+    g(repo, "worktree", "remove", "--force", str(wt))       # 작업 폴더를 지웠다 → 이 ref는 화면에서 다시 볼 길도, 캡처가 올 일도 없다
+    created = int(g(repo, "log", "-1", "--format=%ct", gone["commit"]).strip())
+    key = key_of(repo)
+    # 즉시 지우지 않는다(잠깐 안 보이는 경로를 지워진 것으로 오판해도 잃지 않게) — 같은 기한 규칙(14일)
+    assert checkpoints.gc_repo(key, now=created + 14 * DAY - 1) == {"deleted": 0, "kept": 1, "busy": 0, "gone": False}
+    assert gone["ref"] in all_refs(repo)
+    assert checkpoints.gc_repo(key, now=created + 14 * DAY + 1) == {"deleted": 1, "kept": 0, "busy": 0, "gone": False}
+    assert all_refs(repo) == []
+
+
+def test_gc_repo_applies_the_rules_per_worktree_and_from_a_linked_worktree_key(repo, tmp_path, monkeypatch):
+    monkeypatch.setenv("VT_CKPT_KEEP_TURNS", "1")
+    wt = tmp_path / "wt"
+    g(repo, "worktree", "add", "-q", "-b", "feat", str(wt))
+    make(repo, 4)                                          # baseline + 3 → 2개 남아야
+    for i in range(3):                                     # linked worktree: baseline + 2 → 2개 남아야
+        (wt / "w.txt").write_text(f"w{i}")
+        assert checkpoints.capture(wt, kind="baseline" if i == 0 else "turn-end", sess_key=SESS)["status"] == "ok"
+    assert key_of(wt) == key_of(repo)
+    res = checkpoints.gc_repo(key_of(wt))
+    assert res["deleted"] == 3 and res["kept"] == 4 and not res.get("error")
+    assert len(checkpoints.list_refs(repo)) == 2 and len(checkpoints.list_refs(wt)) == 2
+
+
+def test_gc_repo_never_touches_anything_outside_its_namespace(repo, monkeypatch):
+    made = make(repo, 2)
+    wt12 = made[0]["ref"].split("/")[4]
+    plain = g(repo, "commit-tree", g(repo, "write-tree").strip(), "-m", "not ours").strip()
+    keep = [f"refs/fsh/ckpt/v1/{wt12}/{'f' * 16}/000001", f"refs/fsh/ckpt/v1/{'0' * 12}/{'e' * 16}/000001",
+            "refs/fsh/other/x", "refs/heads/keepme", "refs/tags/t1"]
+    for r in keep:
+        g(repo, "update-ref", r, plain)
+    res = checkpoints.gc_repo(key_of(repo), now=time.time() + 400 * DAY)
+    assert res["deleted"] == 2 and not res.get("error")
+    for r in keep:                                         # 트레일러 없는 것·이름공간 밖·브랜치·태그는 그대로
+        assert g(repo, "rev-parse", r).strip() == plain
+    assert g(repo, "cat-file", "-t", made[1]["commit"]).strip() == "commit"     # 객체는 남는다(gc/prune 안 함)
+
+
+def test_gc_repo_does_not_delete_a_ref_that_changed_after_it_was_read(repo, monkeypatch):
+    made = make(repo, 1)
+    newer = g(repo, "commit-tree", g(repo, "write-tree").strip(), "-m", "x").strip()
+    real = checkpoints._delete_refs
+
+    def moved(cwd, deadline, doomed, **kw):                # 읽은 뒤 누가 같은 ref를 다른 커밋으로 바꿨다
+        g(repo, "update-ref", made[0]["ref"], newer)
+        return real(cwd, deadline, doomed, **kw)
+
+    monkeypatch.setattr(checkpoints, "_delete_refs", moved)
+    res = checkpoints.gc_repo(key_of(repo), now=time.time() + 400 * DAY)
+    assert res.get("error") is True                        # 트랜잭션째 거절 — 다음 정리 때 다시 본다
+    assert g(repo, "rev-parse", made[0]["ref"]).strip() == newer
+
+
+def test_gc_repo_on_a_vanished_or_bad_key(tmp_path):
+    assert checkpoints.gc_repo(str(tmp_path / "nope"))["gone"] is True
+    assert checkpoints.gc_repo(str(tmp_path))["gone"] is True                    # .git이 아닌 폴더
+    assert checkpoints.gc_repo("relative")["error"] is True

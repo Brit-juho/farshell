@@ -504,6 +504,9 @@ async def lifespan(_app: FastAPI):
     # 에이전트 훅 건강 점검(읽기 전용) — 기동 시 1회 + 10분 + 설정 파일 변화 시. 서버는 설정 파일을 쓰지 않는다.
     import hook_health
     hook_health_task = asyncio.create_task(hook_health.run_loop())
+    # 체크포인트 ref 기한 정리 — 캡처가 더는 안 오는 곳(끈 저장소·지운 worktree·끝난 세션)용. 기동 5분 뒤, 이후 6시간마다.
+    import checkpoint_jobs as _ckpt_jobs
+    ckpt_sweep_task = asyncio.create_task(_ckpt_jobs.sweep_loop())
     # 폴더 lease 정리(수명이 끝난 것)와, 서버가 도중에 죽어 멈춘 회수 saga 이어하기.
     from authz import leases as authz_leases, saga as authz_saga
     lease_sweep_task = asyncio.create_task(authz_leases.sweep_loop())
@@ -596,7 +599,7 @@ async def lifespan(_app: FastAPI):
         hook_health_task.cancel()
         with suppress(asyncio.CancelledError):
             await hook_health_task
-        for _t in (lease_sweep_task, saga_sweep_task, pair_sweep_task, remote_outbox_task, update_task):
+        for _t in (lease_sweep_task, saga_sweep_task, pair_sweep_task, remote_outbox_task, update_task, ckpt_sweep_task):
             _t.cancel()
             with suppress(asyncio.CancelledError):
                 await _t

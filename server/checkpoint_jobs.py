@@ -25,6 +25,12 @@
   (큐에 쌓지 않는다). 같은 작업 폴더가 연속 3번 실패하면 5분 쉰다(`failure_backoff`).
 - 세션의 저장소는 첫 캡처 때 훅의 `cwd`로 정해 고정한다(에이전트가 다른 저장소로 `cd`해도 처음 저장소만 찍는다 — 알려진 한계).
 - 원격·보호 마운트 위의 `cwd`는 건드리지 않는다. 라벨(tmux 이름·마지막 지시)은 이 메모리에만 있고 저장소 객체에는 안 들어간다.
+
+## 정리
+
+캡처가 성공하면 그 작업 폴더만 `checkpoints.gc`. 캡처가 더는 안 오는 곳(끈 저장소·지운 worktree·끝난 세션)은 `sweep_loop`가
+기동 5분 뒤와 그 뒤 6시간마다, 그리고 켜기·끄기 직후(`schedule_repo_sweep`) `checkpoints.gc_repo`로 같은 기한 규칙을 적용한다.
+대상은 켠 저장소 + 끈 뒤 ref가 남은 저장소(`checkpoint_store.retired_keys`). 지우는 것은 `refs/fsh/ckpt/v1/` 아래 ref뿐이다.
 """
 from __future__ import annotations
 
@@ -49,6 +55,9 @@ BACKOFF_SECONDS = 300.0
 MAX_SESSIONS = 256
 NEGATIVE_TTL = 30.0            # 켜지 않은(또는 저장소가 아닌) cwd를 다시 조사하기까지
 BUSY_RETRY_DELAY = 1.0         # 같은 작업 폴더의 다른 캡처가 잠금을 쥐었을 때 한 번만 다시 시도
+SWEEP_FIRST_DELAY = 300.0      # 기동 직후 첫 화면·훅과 경쟁하지 않게
+SWEEP_INTERVAL = 6 * 3600.0
+SWEEP_REPO_TIMEOUT = 20        # 저장소 하나 정리 기한(초)
 
 
 def globally_enabled() -> bool:
@@ -58,7 +67,7 @@ def globally_enabled() -> bool:
 
 class _Sess:
     __slots__ = ("key", "agent", "cwd", "top", "repo_key", "base_turn", "turns_seen", "turn_open", "first_pre_ns",
-                 "pre_tree_ns", "tmux", "seen", "pending", "running", "wrote")
+                 "pre_tree", "tmux", "seen", "pending", "running", "wrote")
 
     def __init__(self, key: str, agent: str, cwd: str):
         self.key = key
@@ -70,7 +79,9 @@ class _Sess:
         self.turns_seen = 0                     # 이 서버가 본 prompt 수
         self.turn_open = False
         self.first_pre_ns: Optional[int] = None
-        self.pre_tree_ns: Optional[int] = None
+        # (턴 순번 = 그 prompt 때의 turns_seen, write-tree 시각) — 마지막으로 **끝난** pre-turn. 다음 턴의 prompt가 와도 지우지 않는다
+        # (대기 중인 turn-end가 자기 턴의 값인지 순번으로 가려 쓴다).
+        self.pre_tree: Optional[tuple[int, int]] = None
         self.tmux: Optional[str] = None
         self.seen = time.monotonic()
         self.pending: dict[str, dict] = {}      # 종류 → 작업(같은 종류는 최신 하나만, 넣은 순서대로 처리)
@@ -127,10 +138,13 @@ def _on_agent_event(event, state, payload, ts, agent) -> None:
         s.turns_seen += 1
         s.turn_open = True
         s.first_pre_ns = None
-        s.pre_tree_ns = None
     elif kind == "turn-end":
         s.turn_open = False
-    job = {"kind": kind}
+    # 턴 순번과 첫 `pre` 시각은 **이벤트가 온 순간**의 값으로 작업에 싣는다. 작업은 앞 작업 뒤에서 기다릴 수 있어서, 돌 때 계산하면
+    # 그사이 온 다음 prompt 때문에 다음 턴 번호로 찍히고 PreTrusted 판정이 사라진다.
+    job = {"kind": kind, "seen": s.turns_seen}
+    if kind == "turn-end":
+        job["first_pre_ns"] = s.first_pre_ns
     s.pending.pop(kind, None)                       # 같은 종류는 최신 하나만(뒤로 보내 순서를 지킨다)
     s.pending[kind] = job
     if not s.running:
@@ -174,15 +188,15 @@ def _resolve(s: _Sess) -> str:
     return "ok"
 
 
-def _capture_job(s: _Sess, kind: str, pre_trusted: Optional[bool]) -> dict:
-    """`ckpt` 풀의 스레드에서 도는 캡처 한 건."""
+def _capture_job(s: _Sess, kind: str, pre_trusted: Optional[bool], seen: int) -> dict:
+    """`ckpt` 풀의 스레드에서 도는 캡처 한 건. `seen`은 이벤트가 온 순간의 `turns_seen`(턴 번호 = 복원한 마지막 턴 + seen)."""
     top = s.top
     if s.base_turn is None:
         mine = [e["turn"] for e in checkpoints.list_refs(top) if e["sess"] == s.key and e["turn"] is not None]
         s.base_turn = max(mine) if mine else 0
     if kind == "baseline" and any(e["sess"] == s.key for e in checkpoints.list_refs(top)):
         return {"status": "exists"}
-    turn = s.base_turn + s.turns_seen
+    turn = s.base_turn + seen
     res = checkpoints.capture(top, kind=kind, sess_key=s.key, agent=s.agent, turn=turn, trusted=True, pre_trusted=pre_trusted)
     if res["status"] == "ok":
         checkpoints.gc(top)
@@ -212,13 +226,17 @@ async def _run_job(s: _Sess, job: dict) -> None:
     if _backoff.should_skip(top):
         _note(top, kind, "backoff")
         return
+    seen = job["seen"]
     pre_trusted: Optional[bool] = None
-    if kind == "turn-end" and s.pre_tree_ns is not None:
-        pre_trusted = s.first_pre_ns is None or s.pre_tree_ns < s.first_pre_ns
+    # 한 세션의 작업은 순서대로 돌므로 같은 턴의 pre-turn은 이 turn-end보다 먼저 끝나 있다. 순번이 다르면(그 pre-turn이 다음 턴의
+    # 것으로 덮였거나 재시작으로 장부가 없음) 모른다 → 적지 않는다(= 믿지 않음).
+    if kind == "turn-end" and s.pre_tree is not None and s.pre_tree[0] == seen:
+        first_pre = job.get("first_pre_ns")
+        pre_trusted = first_pre is None or s.pre_tree[1] < first_pre
     res = None
     for attempt in range(2):
         try:
-            res = await res_pools.run("ckpt", _capture_job, s, kind, pre_trusted, op="ckpt.capture", key=s.key,
+            res = await res_pools.run("ckpt", _capture_job, s, kind, pre_trusted, seen, op="ckpt.capture", key=s.key,
                                       timeout=checkpoints.timeout_seconds() + 10)
         except res_pools.Busy:
             _note(top, kind, "pool_busy")                    # 큐에 쌓지 않고 건너뛴다
@@ -231,7 +249,7 @@ async def _run_job(s: _Sess, job: dict) -> None:
         break
     status = res["status"]
     if kind == "pre-turn" and res.get("tree_at_ns"):
-        s.pre_tree_ns = res["tree_at_ns"]
+        s.pre_tree = (seen, res["tree_at_ns"])
     _note(top, kind, status)
     if status in ("ok", "unchanged", "exists", "unsupported", "skipped_busy", "too_large", "norepo"):
         _fails.pop(top, None)
@@ -272,6 +290,75 @@ def labels(sess_key: str) -> dict:
     """이 서버가 아는 세션 라벨(재시작하면 사라진다). tmux 이름은 이 맥 화면에만 나간다."""
     s = _sessions.get(sess_key)
     return {"tmux": s.tmux} if s is not None and s.tmux else {}
+
+
+# --- 정리(캡처가 안 오는 곳까지) -------------------------------------------------------
+
+
+def _sweep_key(key: str, retired: bool) -> dict:
+    """`ckpt` 풀의 스레드에서: 저장소 하나에 기한 규칙을 적용한다. 끈 저장소는 남은 ref가 없거나 저장소가 사라졌으면 대상에서 뺀다."""
+    if res_mounts.skip_for_scan(key):                        # 원격·보호 마운트 — 캡처와 같은 기준으로 건드리지 않는다
+        return {"skipped": True}
+    res = checkpoints.gc_repo(key, timeout=SWEEP_REPO_TIMEOUT)
+    if retired and not checkpoint_store.is_enabled(key) and (
+            res.get("gone") or (not res.get("error") and not res.get("busy") and res.get("kept") == 0)):
+        checkpoint_store.drop_retired(key)
+    return res
+
+
+async def sweep_once() -> dict:
+    """켠 저장소와 끈 뒤 ref가 남은 저장소를 하나씩(풀 자리를 오래 쥐지 않게) 정리한다. 풀이 꽉 차면 그 저장소는 다음 주기로."""
+    total = {"repos": 0, "deleted": 0, "skipped": 0}
+    if not globally_enabled():
+        return total
+    enabled = sorted(checkpoint_store.enabled_keys())
+    retired = await asyncio.to_thread(checkpoint_store.retired_keys)
+    for key, is_retired in [(k, False) for k in enabled] + [(k, True) for k in retired if k not in enabled]:
+        try:
+            res = await res_pools.run("ckpt", _sweep_key, key, is_retired, op="ckpt.sweep", key=key[-40:],
+                                      timeout=SWEEP_REPO_TIMEOUT + 10)
+        except Exception as e:  # noqa: BLE001 — 풀 포화·기한
+            logger.debug("[ckpt] 정리 건너뜀: %s", type(e).__name__)
+            total["skipped"] += 1
+            continue
+        total["repos"] += 1
+        total["deleted"] += int(res.get("deleted") or 0)
+    if total["deleted"]:
+        logger.info("[ckpt] 주기 정리: ref %d개 삭제", total["deleted"])
+        await _notify()
+    return total
+
+
+async def sweep_loop() -> None:
+    await asyncio.sleep(SWEEP_FIRST_DELAY)
+    while True:
+        try:
+            await sweep_once()
+        except Exception as e:  # noqa: BLE001 — 한 번 실패해도 루프는 산다
+            logger.warning("[ckpt] 주기 정리 실패: %s", type(e).__name__)
+        await asyncio.sleep(SWEEP_INTERVAL)
+
+
+_sweep_tasks: set = set()
+
+
+def schedule_repo_sweep(key: str) -> None:
+    """켜기·끄기 직후 그 저장소 하나를 정리한다(기다리지 않는다). 끈 저장소는 이것과 주기 정리로 기한 규칙을 계속 적용받는다."""
+    if not globally_enabled():
+        return
+
+    async def _one():
+        try:
+            res = await res_pools.run("ckpt", _sweep_key, key, not checkpoint_store.is_enabled(key), op="ckpt.sweep",
+                                      key=key[-40:], timeout=SWEEP_REPO_TIMEOUT + 10)
+            if res.get("deleted"):
+                await _notify()
+        except Exception as e:  # noqa: BLE001
+            logger.debug("[ckpt] 정리 건너뜀: %s", type(e).__name__)
+
+    t = asyncio.get_running_loop().create_task(_one())
+    _sweep_tasks.add(t)
+    t.add_done_callback(_sweep_tasks.discard)
 
 
 def _reset_for_tests() -> None:

@@ -8,6 +8,7 @@
 import asyncio
 import os
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -211,10 +212,10 @@ def test_repeated_events_coalesce_to_latest_per_kind(repo, monkeypatch):
     calls = []
     orig = jobs._capture_job
 
-    def slow(s, kind, pre_trusted):
+    def slow(s, kind, *a):
         calls.append(kind)
         time.sleep(0.4)
-        return orig(s, kind, pre_trusted)
+        return orig(s, kind, *a)
 
     monkeypatch.setattr(jobs, "_capture_job", slow)
 
@@ -226,6 +227,43 @@ def test_repeated_events_coalesce_to_latest_per_kind(repo, monkeypatch):
         await settle()
     run(main)
     assert calls == ["pre-turn", "turn-end"]                                # stop 5번 → 한 번(대기 칸 하나, 최신으로 덮음)
+
+
+def test_queued_turn_end_keeps_its_own_turn_number_and_trust(repo, monkeypatch):
+    # turn-end가 앞 작업 뒤에서 기다리는 동안 다음 prompt가 와도, 턴 번호와 PreTrusted는 stop이 온 순간의 값이어야 한다
+    # (전에는 작업이 돌 때 계산해서 다음 턴 번호로 찍히고 신뢰 판정이 사라졌다).
+    enable(repo)
+    orig = jobs._capture_job
+
+    snapped = threading.Event()
+
+    def slow(s, kind, *a):
+        res = orig(s, kind, *a)
+        if kind == "pre-turn" and not snapped.is_set():
+            snapped.set()
+            time.sleep(0.4)                                                 # 스냅샷은 찍었고, 작업이 늦게 끝난다
+        return res
+
+    monkeypatch.setattr(jobs, "_capture_job", slow)
+
+    async def main():
+        ev("session_start", repo)
+        await settle()
+        (repo / "h.txt").write_text("h\n")
+        ev("prompt", repo)                                                  # 턴 1 — pre-turn이 느리게 끝난다
+        while not snapped.is_set():
+            await asyncio.sleep(0.01)
+        ev("pre", repo, ts=time.time_ns() + 60_000_000_000)
+        (repo / "agent.txt").write_text("턴 1\n")
+        ev("stop", repo)                                                    # turn-end(턴 1)이 대기 칸에
+        ev("prompt", repo)                                                  # 턴 2가 곧바로 시작
+        await settle()
+    run(main)
+    es = [e for e in checkpoints.list_refs(repo)]
+    assert [(e["kind"], e["turn"]) for e in es] == [("baseline", 0), ("pre-turn", 1), ("turn-end", 1)]
+    assert es[2]["pre_trusted"] is True
+    t = checkpoints.turn_files(repo, es[2]["id"])
+    assert t["from"] == es[1]["id"] and [f["path"] for f in t["files"]] == ["agent.txt"]
 
 
 def test_pool_saturation_skips_instead_of_queueing(repo, monkeypatch):
@@ -251,7 +289,7 @@ def test_three_failures_back_off_then_recover_when_cleared(repo, monkeypatch):
     enable(repo)
     seen = []
 
-    def failing(s, kind, pre_trusted):
+    def failing(s, kind, *a):
         seen.append(kind)
         return {"status": "timeout"}
 
@@ -358,3 +396,60 @@ def test_labels_stay_in_memory_only(repo):
     e = checkpoints.list_refs(repo)[0]
     assert jobs.labels(e["sess"]) == {"tmux": "my-private-name"}
     assert "my-private-name" not in subprocess.run(["git", "-C", str(repo), "log", "--all", "--format=%B"], capture_output=True, text=True).stdout
+
+
+# --- 주기 정리 — 끈 저장소·지운 worktree의 ref도 기한 규칙으로 사라진다 ---------------------------------------------------
+
+
+def _future(monkeypatch, days):
+    import functools
+    monkeypatch.setattr(checkpoints, "gc_repo", functools.partial(checkpoints.gc_repo, now=time.time() + days * 86400))
+
+
+def test_sweep_expires_refs_of_a_turned_off_repo_then_forgets_it(repo, monkeypatch):
+    enable(repo)
+
+    async def main():
+        ev("session_start", repo)
+        await settle()
+    run(main)
+    key = checkpoints.repo_key(repo)["key"]
+    checkpoint_store.set_enabled(key, False)
+    assert checkpoint_store.retired_keys() == [key]
+    asyncio.run(jobs.sweep_once())                                          # 아직 기한 전 — 남고, 계속 정리 대상
+    assert len(checkpoints.list_refs(repo)) == 1 and checkpoint_store.retired_keys() == [key]
+    _future(monkeypatch, 15)
+    res = asyncio.run(jobs.sweep_once())
+    assert res["deleted"] == 1 and checkpoints.list_refs(repo) == []
+    assert checkpoint_store.retired_keys() == []                            # 남은 ref가 없으면 대상에서 뺀다
+
+
+def test_sweep_covers_enabled_repos_and_does_nothing_when_globally_off(repo, monkeypatch):
+    enable(repo)
+
+    async def main():
+        ev("session_start", repo)
+        await settle()
+    run(main)
+    _future(monkeypatch, 15)
+    monkeypatch.setenv("VT_CHECKPOINTS", "0")
+    assert asyncio.run(jobs.sweep_once())["deleted"] == 0 and len(checkpoints.list_refs(repo)) == 1
+    monkeypatch.delenv("VT_CHECKPOINTS")
+    assert asyncio.run(jobs.sweep_once())["deleted"] == 1 and checkpoints.list_refs(repo) == []
+    assert checkpoint_store.is_enabled(checkpoints.repo_key(repo)["key"])   # 켠 저장소는 켠 채로
+
+
+def test_schedule_repo_sweep_runs_once_without_blocking(repo, monkeypatch):
+    enable(repo)
+
+    async def main():
+        ev("session_start", repo)
+        await settle()
+        _future(monkeypatch, 15)
+        jobs.schedule_repo_sweep(checkpoints.repo_key(repo)["key"])
+        end = time.monotonic() + 10
+        while jobs._sweep_tasks:
+            assert time.monotonic() < end
+            await asyncio.sleep(0.02)
+    run(main)
+    assert checkpoints.list_refs(repo) == []
