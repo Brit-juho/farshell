@@ -6,6 +6,13 @@
 QR 이미지에 영구히 남는 문제가 있었다.
 
 여기도 저장하는 건 해시뿐이고, 검증에 성공하면 **즉시 소멸**한다(1회용).
+
+동시 수정(2026-12): 발급·소비는 둘 다 tickets.json을 **읽고-고치고-쓴다.** 노출 포트 입장
+(`routes/port_proxy_app.py`)은 스레드에서 소비하고, 화면의 포트 티켓 발급(`routes/system.py`)도 스레드에서,
+`fsh mobile` QR은 다른 프로세스(CLI)에서 발급한다. 락 없이 겹치면 먼저 읽어 둔 목록을 저장해 **막 발급한
+티켓이 사라지거나**, 두 쪽이 같은 티켓을 동시에 읽어 **한 장으로 두 번 입장**한다. 그래서 devices.json과
+같은 방식으로 락 전용 파일 `tickets.json.lock`에 `store_lock.exclusive`를 잡고 그 안에서 다시 읽는다.
+flock은 열린 파일 단위라 같은 프로세스의 스레드끼리도, CLI 프로세스와도 서로 막는다.
 """
 
 from __future__ import annotations
@@ -14,7 +21,10 @@ import hashlib
 import hmac
 import secrets
 import time
+from contextlib import contextmanager
 from typing import Optional
+
+import store_lock
 
 # ⚠ 경로·설정은 **호출 시점에** `auth.X`로 읽는다. 모듈 상단에서
 # `from auth import DEVICES_PATH`로 당겨오면 그 순간 값이 굳어서, 테스트가
@@ -24,6 +34,15 @@ from typing import Optional
 # 실제로 확인한다.
 import auth
 from auth import fileio
+
+@contextmanager
+def _locked():
+    """tickets.json 읽고-고치고-쓰기 구간. 락 파일은 데이터 파일 옆(`tickets.json.lock`)에 두고 지우지 않는다
+    (store_lock 머리말). 재진입하지 않으므로 공개 함수에서만 잡는다. 기한을 넘기면 `store_lock.LockTimeout`."""
+    path = auth.TICKETS_PATH
+    with store_lock.exclusive(path.with_name(path.name + ".lock")):
+        yield
+
 
 def _load_tickets() -> list:
     data = fileio._read_json(auth.TICKETS_PATH, {})
@@ -63,7 +82,6 @@ def issue_ticket(label: str = "", ttl: int | None = None, *, purpose: str = PURP
     if purpose not in _PURPOSES:
         raise ValueError(f"unknown ticket purpose: {purpose!r}")
     raw = secrets.token_urlsafe(24)
-    tickets = _load_tickets()
     rec = {
         "hash": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
         "exp": int(time.time()) + int(ttl if ttl is not None else auth.TICKET_TTL),
@@ -74,8 +92,10 @@ def issue_ticket(label: str = "", ttl: int | None = None, *, purpose: str = PURP
     for k, v in extra.items():
         if k not in _RESERVED:
             rec[k] = v
-    tickets.append(rec)
-    fileio._write_json_secure(auth.TICKETS_PATH, {"version": 1, "tickets": tickets})
+    with _locked():
+        tickets = _load_tickets()
+        tickets.append(rec)
+        fileio._write_json_secure(auth.TICKETS_PATH, {"version": 1, "tickets": tickets})
     return raw
 
 
@@ -89,14 +109,15 @@ def consume_ticket(raw: str, purpose: str) -> Optional[dict]:
     if not raw:
         return None
     digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
-    tickets = _load_tickets()
-    hit = None
-    for t in tickets:
-        if hmac.compare_digest(t.get("hash", ""), digest):
-            hit = t
-            break
-    if hit is None or _purpose_of(hit) != purpose:
-        return None
-    tickets.remove(hit)
-    fileio._write_json_secure(auth.TICKETS_PATH, {"version": 1, "tickets": tickets})
+    with _locked():
+        tickets = _load_tickets()
+        hit = None
+        for t in tickets:
+            if hmac.compare_digest(t.get("hash", ""), digest):
+                hit = t
+                break
+        if hit is None or _purpose_of(hit) != purpose:
+            return None
+        tickets.remove(hit)
+        fileio._write_json_secure(auth.TICKETS_PATH, {"version": 1, "tickets": tickets})
     return hit
