@@ -16,6 +16,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 - Settings → Voice and notifications → Notifications → "Push notification rules": turn the waiting-for-approval, task-done and access-request pushes on or off and choose when each is skipped — while you are viewing that session (default), never, or while any screen is connected (the old behavior). Task-done and access-request pushes now follow the same "viewing that session" rule as waiting-for-approval by default, so a hidden tab no longer blocks them.
 
+- The same push notification rules now also cover delegation pushes (child session created, all reports in, child stopped without reporting), queue-blocked pushes and the ntfy/Telegram task-done notices (the agent stop hook's ntfy forward and the output-idle notice). These three keep their old behavior by default (always sent); the tmux client-attach notice, the `fsh run` done notice and test sends stay outside the rules.
+
 ### Fixed
 
 - Agent messages: a message another Mac sends twice with the same id (a retry) is no longer queued twice — the first result is returned. `send_message` accepts an optional `request_id` so a call repeated after a timeout sends once. Messages whose sender the server could not verify (the default, without `VT_AUTHZ_ENFORCE=msg`) are now labelled «Unverified» for the receiving agent, on the prompt-queue item and in `fsh msg log`.

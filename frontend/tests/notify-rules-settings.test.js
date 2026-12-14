@@ -1,4 +1,5 @@
-// 설정 「음성 및 알림」 › 「알림」 › 「푸시 알림 규칙」 — 종류 셋 × (켜기/끄기 + 생략 조건). 전역 키로 /api/workspace에 저장한다.
+// 설정 「음성 및 알림」 › 「알림」 › 「푸시 알림 규칙」 — 종류 여섯 × (켜기/끄기 + 생략 조건). 전역 키로 /api/workspace에 저장한다.
+// 기존 셋(승인 대기·작업 완료·접근 요청)은 기본 「보고 있는 세션이면 생략」, 예전에 항상 보내던 새 셋(위임·큐 막힘·ntfy)은 「항상 보냄」.
 const { test, after } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -44,11 +45,34 @@ async function build() {
 const rowOf = (group, label) => Array.from(group.querySelectorAll('.vt-set-row'))
   .find((r) => r.querySelector('.vt-set-label')?.firstChild?.textContent === label);
 
-test('세 종류마다 켜기 스위치와 생략 조건 선택이 있고 기본은 켜짐 · 보고 있는 세션이면 생략', async () => {
+const KINDS = [
+  ['waiting', '승인 대기', 'watching'], ['done', '작업 완료', 'watching'], ['access', '접근 요청', 'watching'],
+  ['delegate', '위임 알림', 'never'], ['queue', '큐 막힘', 'never'], ['external', 'ntfy · Telegram 완료', 'never'],
+];
+
+test('스키마 기본값이 서버 notify_rules.DEFAULTS와 같다', async () => {
+  const env = createDomEnv(INDEX_HTML);
+  _doms.push(env.dom);
+  const S = await importFresh(J('../js/core/settings.js'), env.context, new Map());
+  const py = fs.readFileSync(path.join(__dirname, '../../server/notify_rules.py'), 'utf8');
+  const block = py.match(/DEFAULTS = \{([\s\S]*?)\}/)[1];
+  const server = Object.fromEntries(Array.from(block.matchAll(/"(\w+)": "(\w+)"/g), (m) => [m[1], m[2]]));
+  assert.deepEqual(Object.keys(server).sort(), KINDS.map(([k]) => k).sort());
+  for (const [kind, , def] of KINDS) {
+    assert.equal(server[kind], def, `서버 기본 ${kind}`);
+    assert.deepEqual(S.SCHEMA[`notify.${kind}Push`], { type: 'bool', def: true });
+    assert.equal(S.SCHEMA[`notify.${kind}Skip`].type, 'enum');
+    assert.equal(S.SCHEMA[`notify.${kind}Skip`].def, def, `프런트 기본 ${kind}`);
+    assert.deepEqual(Array.from(S.SCHEMA[`notify.${kind}Skip`].values), ['watching', 'never', 'connected']);
+  }
+  assert.equal(Object.keys(S.SCHEMA).filter((k) => k.startsWith('notify.')).length, 12);
+});
+
+test('여섯 종류마다 켜기 스위치와 생략 조건 선택이 있고 기본은 켜짐 · 종류별 생략 조건', async () => {
   const { group } = await build();
   assert.ok(group, '푸시 알림 규칙 구역이 알림 페이지에 있어야 한다');
   assert.ok(!group.closest('section[hidden]'), '알림 페이지를 열면 보여야 한다');
-  for (const label of ['승인 대기', '작업 완료', '접근 요청']) {
+  for (const [, label, def] of KINDS) {
     const sw = rowOf(group, label)?.querySelector('[role="switch"]');
     assert.ok(sw, `${label} 스위치`);
     assert.equal(sw.getAttribute('aria-checked'), 'true');
@@ -57,11 +81,11 @@ test('세 종류마다 켜기 스위치와 생략 조건 선택이 있고 기본
     assert.equal(skip.querySelector('.vt-set-scope')?.textContent, '모든 기기');
     const sel = skip.querySelector('select');
     if (sel) {
-      assert.equal(sel.value, 'watching');
+      assert.equal(sel.value, def);
       assert.deepEqual(Array.from(sel.options).map((o) => o.value), ['watching', 'never', 'connected']);
     } else {
       const on = skip.querySelector('[role="radio"][aria-checked="true"]');
-      assert.ok(on && /보고 있는 세션이면 생략/.test(on.textContent));
+      assert.ok(on && (def === 'never' ? /항상 보냄/ : /보고 있는 세션이면 생략/).test(on.textContent));
     }
   }
 });
@@ -96,4 +120,14 @@ test('설정 검색에 「푸시 알림 규칙」이 있다', async () => {
   _doms.push(env.dom);
   const D = await importFresh(J('../js/panels/settings/index-data.js'), env.context, new Map());
   assert.ok(D.SEARCH_ITEMS.some((i) => i.sectionId === 'voice' && i.label === '푸시 알림 규칙'));
+});
+
+test('ntfy 완료를 끄면 그 키만 저장하고 작업 완료(웹 푸시)는 그대로다', async () => {
+  const { group, puts, S } = await build();
+  rowOf(group, 'ntfy · Telegram 완료').querySelector('[role="switch"]').click();
+  await flush();
+  assert.equal(S.get('notify.externalPush'), false);
+  assert.equal(S.get('notify.donePush'), true);
+  const put = puts.find((p) => p.body.settings && 'notify.externalPush' in p.body.settings);
+  assert.deepEqual(put.body.settings, { 'notify.externalPush': false });
 });

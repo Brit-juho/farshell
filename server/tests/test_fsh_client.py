@@ -469,6 +469,34 @@ def test_hook_survives_missing_fsh_client_module(w, tmp_path):
     assert auth_of(w.tcp.records[0]) == f"Bearer {TOKEN}"
 
 
+def run_stop_hook(w, tmp_path, **extra):
+    """stop 이벤트 — 진짜 tts_hook.sh가 ntfy(여기선 로컬 TCP 기록기 `/ntfy`)로 보내는지 본다."""
+    env = _env_for_script(w, tmp_path, VT_NOTIFY_URL=f"{w.tcp.url}/ntfy", **extra)
+    return subprocess.run(["bash", str(SERVER / "agent_hook.sh"), "stop", "claude"], env=env,
+                          input='{"session_id":"s","last_assistant_message":"끝났습니다"}',
+                          capture_output=True, text=True, timeout=30)
+
+
+def _ntfy_posts(w):
+    return [r for r in w.tcp.records if r["path"] == "/ntfy"]
+
+
+@pytest.mark.parametrize("reply,expect", [
+    ({"ok": True, "notify_external": False}, 0),    # 알림 규칙 external이 생략 → tts_hook을 부르지 않는다
+    ({"ok": True, "notify_external": True}, 1),
+    ({"ok": True}, 1),                               # 옛 서버(필드 없음) → 예전처럼 보낸다
+    (None, 1),                                       # 서버 없음 → 예전처럼 보낸다
+])
+def test_stop_hook_follows_external_rule_reply(w, tmp_path, reply, expect):
+    extra = {"VT_SERVER": f"http://127.0.0.1:{closed_port()}"}
+    if reply is not None:
+        w.unix(lambda rec: (200, reply))
+    r = run_stop_hook(w, tmp_path, **extra)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == ""                            # 판정 단어가 에이전트 쪽 표준 출력으로 새지 않는다
+    assert len(_ntfy_posts(w)) == expect
+
+
 def test_hook_skips_background_jobs(w, tmp_path):
     u = w.unix()
     r = run_hook(w, tmp_path, VT_SERVER=w.tcp.url, CLAUDE_JOB_DIR="/x")

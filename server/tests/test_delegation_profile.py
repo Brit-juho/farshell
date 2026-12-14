@@ -35,7 +35,7 @@ def world(request, sandbox, tmux, monkeypatch):
     monkeypatch.delenv("VT_AGENT_SPAWN", raising=False)
     monkeypatch.delenv("VT_SAFE_MODE", raising=False)
     launched = []
-    monkeypatch.setattr(delegation, "_push", lambda *a: None)
+    monkeypatch.setattr(delegation, "_push", lambda *a, **k: None)
     monkeypatch.setattr(delegation, "_maybe_drain", lambda s: None)
     import tmux_target
     monkeypatch.setattr(tmux_target, "send_to_tmux", lambda pane, text: launched.append((pane, text)) or True)

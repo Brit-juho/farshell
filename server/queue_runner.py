@@ -353,8 +353,28 @@ def schedule_drain_threadsafe(session: str | None = None, session_scoped: bool =
 # --- 재시도·점검 (멈춤 점검 / 백오프) ----------------------
 
 
-def _notify(title: str, body: str) -> None:
+def _notify_target(item: dict) -> tuple[list, bool]:
+    """「보고 있는 세션」 판정 대상 — (세션 이름들, 세션과 묶이지 않았는가). 이 맥 대상 세션이면 그 이름, 원격 호스트
+    항목은 여기 화면과 무관하니 이름 없음(보냄 쪽), 대상을 안 정한 항목(먼저 끝난 에이전트에게)은 세션 없는 알림."""
+    t = (item or {}).get("target")
+    if not isinstance(t, dict) or not t:
+        return [], True
+    if t.get("host"):
+        return [], False
+    name = t.get("session")
+    return ([name] if isinstance(name, str) and name else []), False
+
+
+def _notify(title: str, body: str, item: dict | None = None) -> None:
+    """큐 막힘 푸시. 켜기·생략 조건은 알림 규칙 `queue`(기본 켜짐 · 항상 보냄 = 예전 동작)."""
     try:
+        import notify_rules
+        sessions, unbound = _notify_target(item or {})
+        ok, why = notify_rules.decide("queue", sessions=sessions, any_session=unbound,
+                                      connected=notify_rules.ws_notify_connected)
+        if not ok:
+            logger.info("큐 푸시 생략 — %s", why)
+            return
         import push
         push.send(title, body, url="/")
     except Exception as e:  # noqa: BLE001 — 알림 실패가 큐를 멈추면 안 된다
@@ -364,7 +384,7 @@ def _notify(title: str, body: str) -> None:
 def _notify_exhausted(item: dict) -> None:
     _notify(tr("큐 항목이 계속 막힘"),
             tr("{n}번 시도했지만 투입하지 못했습니다: {reason} — {text}", n=queue_store.MAX_ATTEMPTS,
-               reason=item.get('blocked_reason', ''), text=item.get('text', '')[:60]))
+               reason=item.get('blocked_reason', ''), text=item.get('text', '')[:60]), item)
 
 
 def _session_ready(name: str) -> bool:
@@ -385,7 +405,7 @@ def sweep_once() -> dict:
     """한 번 점검한다. blocking — to_thread로 부른다."""
     r = queue_store.sweep()
     for x in r["stale"]:
-        _notify(tr("큐 투입이 멈춤"), tr("전송이 끝나지 않았습니다 — 확인 후 해제하세요: {text}", text=x.get('text', '')[:60]))
+        _notify(tr("큐 투입이 멈춤"), tr("전송이 끝나지 않았습니다 — 확인 후 해제하세요: {text}", text=x.get('text', '')[:60]), x)
     return r
 
 

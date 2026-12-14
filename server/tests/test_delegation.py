@@ -55,7 +55,7 @@ def tm(tmp_path, monkeypatch):
     monkeypatch.setattr(delegation.tmux_runner, "has_session", lambda n: n in fake.sessions)
     monkeypatch.setattr(delegation.tmux_runner, "set_option", lambda *a: True)
     monkeypatch.setattr(delegation.tmux_runner, "set_origin", lambda *a: True)
-    monkeypatch.setattr(delegation, "_push", lambda *a: None)
+    monkeypatch.setattr(delegation, "_push", lambda *a, **k: None)
     monkeypatch.setattr(delegation, "_maybe_drain", lambda s: None)
     import tmux_target
     monkeypatch.setattr(tmux_target, "send_to_tmux", lambda pane, text: fake.launched.append((pane, text)) or True)
