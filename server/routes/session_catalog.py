@@ -215,10 +215,13 @@ async def reconcile_catalog():
 @router.post('/api/session-catalog/sessions/{session_id}/resume')
 async def resume_session(session_id: str, request: Request):
     try:
-        body = await _body(request, {'operation_id'})
+        body = await _body(request, {'operation_id', 'profile', 'bypass'})
     except db.Refused as error:
         return JSONResponse({'error': error.code}, status_code=error.status)
-    return await _call(lifecycle.resume_session, session_id, body.get('operation_id'))
+    if body.get('profile') is not None or body.get('bypass') is not None:
+        auth.require_human_session(request)
+    return await _call(lifecycle.resume_session, session_id, body.get('operation_id'),
+                       profile=body.get('profile'), bypass=body.get('bypass') or False)
 
 
 @router.post('/api/session-history/conversations/{conversation_id}')
@@ -233,10 +236,14 @@ async def edit_conversation(conversation_id: str, request: Request):
 @router.post('/api/session-history/conversations/{conversation_id}/resume')
 async def resume_conversation(conversation_id: str, request: Request):
     try:
-        body = await _body(request, {'operation_id', 'session_id'})
+        body = await _body(request, {'operation_id', 'session_id', 'profile', 'bypass'})
     except db.Refused as error:
         return JSONResponse({'error': error.code}, status_code=error.status)
-    return await _call(lifecycle.resume, conversation_id, body.get('operation_id'), sid=body.get('session_id'))
+    if body.get('profile') is not None or body.get('bypass') is not None:
+        # 계정 고르기·권한 확인 건너뛰기는 사람이 로그인한 화면만 — 기계 토큰·peer·에이전트는 거절한다.
+        auth.require_human_session(request)
+    return await _call(lifecycle.resume, conversation_id, body.get('operation_id'), sid=body.get('session_id'),
+                       profile=body.get('profile'), bypass=body.get('bypass') or False)
 
 
 @elevated_router.post('/api/session-history/preview/{action}')
