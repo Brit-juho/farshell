@@ -371,3 +371,69 @@ def test_raising_observer_does_not_block_screens_or_other_observers(loop):
 def test_deps_registers_the_three_consumers_once():
     import deps
     assert deps.pty_mgr.output_observers.count(deps._observe_pty_output) == 1
+
+
+def test_slow_subscriber_among_others_does_not_stop_reader(loop):
+    """2026-12: 한 연결의 pause가 같은 PTY를 보는 다른 연결의 출력을 세우면 안 된다."""
+    mgr = make_manager_with_session(loop, "test-own")
+    session = mgr._sessions["test-own"]
+    fast, slow = (lambda d: None), (lambda d: None)
+    mgr.subscribe("test-own", fast, owner="A")
+    mgr.subscribe("test-own", slow, owner="B")
+    mgr.pause_read("test-own", "B", owner="B")
+    mgr.pause_read("test-own", "B-render", owner="B")
+    assert session._paused is False and session._reader_registered is True
+    assert mgr.is_paused("test-own") is False
+    mgr.pause_read("test-own", "A", owner="A")          # 모두 느리면 OS 역압
+    assert session._paused is True and session._reader_registered is False
+    mgr.resume_read("test-own", "A")
+    assert session._paused is False and session._reader_registered is True
+    mgr.destroy_session("test-own")
+
+
+def test_sole_subscriber_pause_still_applies_os_backpressure(loop):
+    mgr = make_manager_with_session(loop, "test-sole")
+    session = mgr._sessions["test-sole"]
+    cb = lambda d: None  # noqa: E731
+    mgr.subscribe("test-sole", cb, owner="A")
+    mgr.pause_read("test-sole", "A-render", owner="A")
+    assert session._paused is True and session._reader_registered is False
+    mgr.resume_read("test-sole", "A-render")
+    assert session._paused is False and session._reader_registered is True
+    mgr.destroy_session("test-sole")
+
+
+def test_unowned_subscriber_keeps_reader_running(loop):
+    """소유자 없는 구독자(peer 등 스스로 버리기 큐)는 멈추지 않는 구독자로 친다."""
+    mgr = make_manager_with_session(loop, "test-unowned")
+    session = mgr._sessions["test-unowned"]
+    mgr.subscribe("test-unowned", lambda d: None)
+    mgr.subscribe("test-unowned", lambda d: None, owner="A")
+    mgr.pause_read("test-unowned", "A", owner="A")
+    assert session._paused is False
+    mgr.destroy_session("test-unowned")
+
+
+def test_unsubscribe_drops_owner_pauses_and_new_subscriber_resumes(loop):
+    mgr = make_manager_with_session(loop, "test-unsub")
+    session = mgr._sessions["test-unsub"]
+    old = lambda d: None  # noqa: E731
+    mgr.subscribe("test-unsub", old, owner="old")
+    mgr.pause_read("test-unsub", "old", owner="old")
+    assert session._paused is True
+    # 같은 탭의 새 소켓이 붙으면(재연결 겹침) 반쯤 열린 옛 소켓의 pause가 새 소켓을 세우지 않는다
+    new = lambda d: None  # noqa: E731
+    mgr.subscribe("test-unsub", new, owner="new")
+    assert session._paused is False and session._reader_registered is True
+    mgr.unsubscribe("test-unsub", old)
+    assert session._pause_requesters == {}
+    assert session._paused is False
+    mgr.destroy_session("test-unsub")
+
+
+def test_pause_after_destroy_does_not_reregister(loop):
+    mgr = make_manager_with_session(loop, "test-gone")
+    session = mgr._sessions["test-gone"]
+    mgr.destroy_session("test-gone")
+    mgr._update_reader(session)
+    assert session._reader_registered is False

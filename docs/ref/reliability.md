@@ -230,6 +230,20 @@ After `VT_WATCHDOG_FAILS` (3) failures in a row:
   relay WebSocket), so a dead owner closes it with 1011 within ~30 s. Both ends end with a reconnectable code (1000/1001),
   never 4001/4004, so the browser takes the normal backoff path and an offline host keeps its layout. Tests:
   `test_peer_proxy_watchdog.py`.
+- **Terminal output backpressure** (`/ws/{id}`, `routes/pty.py`, `PTYManager.pause_read`). Each socket has a 400-frame
+  send queue; above 200 it asks the PTY to pause, below 50 it resumes (render pause from the browser is a second
+  requester of the same socket). The PTY reader is unregistered (OS-level backpressure, nothing is lost) **only when
+  every subscriber of that PTY is paused** — a sole socket, or all of them. A socket that falls behind while another
+  still reads cannot stop the reader, so its own queue fills; at 400 it is closed with **4000 `lagging`** instead of
+  dropping frames (a gap would corrupt the screen), and the browser reconnects and redraws from the replay. Several
+  sockets share one PTY when a tab reconnects while its old socket is still half-open on the server, when a duplicated
+  tab copies the screen id, and for plain (non-tmux) sessions. Send deadlines: data and `ping` wait at most 2 s
+  (`wsutil.SEND_TIMEOUT`) for a socket that is behind others, otherwise 15 s (`WS_SEND_STALL_TIMEOUT`: uvicorn waits for
+  its write buffer to drain and a batch frame can be 512 KB, so a slow phone link legitimately waits seconds); a miss
+  closes with 4000 `send timeout`. Closes and control replies use 2 s (`wsutil.close_quietly`). A blocked socket never
+  returns from `receive()`, so the receive loop runs as its own task and is cancelled when the socket is dropped, which
+  guarantees unsubscribe and counter cleanup. `/api/peer/ws` subscribes without an owner (its own drop-oldest queue)
+  and counts as never paused. Tests: `test_pty_manager.py`, `test_ws_backpressure.py`.
 
 ## Tests
 

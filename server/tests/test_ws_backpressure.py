@@ -42,3 +42,27 @@ def test_unpaused_queue_does_not_emit_duplicate_resume():
 
     assert paused is False
     assert resumed == []
+
+
+def test_close_quietly_gives_up_on_blocked_close():
+    """송신이 막힌 소켓에서는 close 프레임도 막힌다 — 기한 안에 포기해야 핸들러가 정리된다."""
+    from resilience import wsutil
+
+    class BlockedWS:
+        async def close(self, code=1000, reason=""):
+            await asyncio.Event().wait()
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        t0 = loop.time()
+        await wsutil.close_quietly(BlockedWS(), 4000, "lagging", timeout=0.05)
+        return loop.time() - t0
+
+    assert asyncio.run(run()) < 1.0
+
+
+def test_stall_deadline_is_longer_than_lagging_deadline():
+    from resilience import wsutil
+    assert pty_route.WS_SEND_STALL_TIMEOUT > wsutil.SEND_TIMEOUT
+    assert pty_route.WS_SEND_STALL_TIMEOUT < pty_route.WS_HEARTBEAT_TIMEOUT
+    assert pty_route.WS_CLOSE_LAGGING not in (4001, 4004, 4005)   # 브라우저가 재연결하는 코드

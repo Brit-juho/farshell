@@ -146,6 +146,10 @@ class PTYSession:
     _replay_filter: ReplayFilter = field(default_factory=ReplayFilter, repr=False)
     # D3: 백프레셔(backpressure) 플래그 — True이면 add_reader가 등록 해제된 상태
     _paused: bool = field(default=False, repr=False)
+    # pause 요청자 → 그 요청을 낸 연결(소유자). 한 연결이 큐·렌더 두 요청자를 낼 수 있다.
+    _pause_requesters: dict = field(default_factory=dict, repr=False)
+    # 구독 콜백 → 소유자(연결 id). 소유자 없는 구독자(None)는 스스로 흐름을 조절하지 않는다(멈추지 않는 구독자).
+    _subscriber_owner: dict = field(default_factory=dict, repr=False)
     # P0 fix: PTY 시작 시각 — grace period 동안 클라이언트 자동응답(ESC 시퀀스) 차단용
     _start_monotonic: float = field(default=0.0, repr=False)
     # N27: bracketed paste가 진행 중인가 — 마커가 WS 프레임 경계에서 갈라져도
@@ -467,48 +471,79 @@ class PTYManager:
         if not buf:
             self._unregister_writer(session)
 
-    def pause_read(self, session_id: str, requester_id: str) -> None:
-        """D3+Codex: 백프레셔 — 구독자별 pause 카운트.
+    def pause_read(self, session_id: str, requester_id, owner=None) -> None:
+        """백프레셔 — 연결(owner)별 pause 요청.
 
-        다중 WS가 같은 세션을 구독할 때, 한 WS가 느려도 다른 WS는
-        계속 받을 수 있어야 한다. pause 요청자를 set으로 추적하여
-        모든 요청자가 resume해야만 read loop을 재개한다.
+        느린 연결 하나가 같은 PTY를 보는 다른 연결의 출력을 세우면 안 된다(재연결 겹침 때 반쯤
+        열린 옛 소켓이 새 소켓 화면을 멈추던 결함, 2026-12). 그래서 reader를 실제로 해제하는 건
+        **모든 구독 연결이 pause 중일 때**뿐이다(_update_reader). 혼자이거나 모두 느리면 지금처럼
+        OS 수준 역압이 걸리고, 남들 사이에서 혼자 뒤처진 연결은 자기 큐가 차서 스스로 끊긴다
+        (routes/pty.py). owner를 안 주면 requester가 곧 owner다.
         """
         session = self._sessions.get(session_id)
         if session is None:
             return
-        if not hasattr(session, "_pause_requesters"):
-            session._pause_requesters = set()
-        session._pause_requesters.add(requester_id)
-        session._paused = True
-        # S2: add_reader 등록을 통째로 해제 — 콜백이 아예 안 불리므로 os.read를
-        # 안 해서 커널 PTY 버퍼가 차고, 그러면 쓰는 쪽(셸/tmux)이 write()에서
-        # 자연히 block된다. sleep 폴링보다 진짜 OS 레벨 백프레셔에 가깝다.
-        self._unregister_reader(session)
+        session._pause_requesters[requester_id] = requester_id if owner is None else owner
+        self._update_reader(session)
 
-    def resume_read(self, session_id: str, requester_id: str) -> None:
-        """D3+Codex: 백프레셔 — 해당 requester의 pause 해제.
-
-        모든 구독자가 resume해야만 실제로 read loop 재개.
-        """
+    def resume_read(self, session_id: str, requester_id) -> None:
+        """해당 requester의 pause 해제 — 없는 requester를 지워도 안전하다."""
         session = self._sessions.get(session_id)
         if session is None:
             return
-        requesters = getattr(session, "_pause_requesters", set())
-        requesters.discard(requester_id)
+        session._pause_requesters.pop(requester_id, None)
+        self._update_reader(session)
+
+    def is_paused(self, session_id: str) -> bool:
+        """세션 reader가 지금 해제(OS 역압) 상태인가. 없는 세션은 False."""
+        session = self._sessions.get(session_id)
+        return bool(session and session._paused)
+
+    @staticmethod
+    def _should_pause(session: "PTYSession") -> bool:
+        requesters = session._pause_requesters
         if not requesters:
+            return False
+        if not session._subscribers:
+            return True   # 구독자 없이 pause만 있는 경우(옛 호출부·시험) — 옛 동작 그대로
+        paused_owners = set(requesters.values())
+        for cb in session._subscribers:
+            owner = session._subscriber_owner.get(cb)
+            if owner is None or owner not in paused_owners:
+                return False   # 아직 받을 수 있는 구독자가 있다 — reader를 세우지 않는다
+        return True
+
+    def _update_reader(self, session: "PTYSession") -> None:
+        """pause 상태를 다시 판정해 reader 등록을 맞춘다. 해제는 add_reader 등록을 통째로
+        빼는 방식이다 — 콜백이 안 불리니 os.read를 안 해서 커널 PTY 버퍼가 차고, 쓰는
+        쪽(셸/tmux)이 write()에서 자연히 block된다(진짜 OS 수준 백프레셔)."""
+        if self._sessions.get(session.session_id) is not session:
+            return   # 이미 정리된 세션 — fd를 다시 등록하면 안 된다
+        if self._should_pause(session):
+            session._paused = True
+            self._unregister_reader(session)
+        else:
             session._paused = False
             self._register_reader(session)
 
     # [C1] subscriber 관리 — 여러 WS가 같은 세션 출력을 받을 수 있음
-    def subscribe(self, session_id: str, callback: Callable[[bytes], None]) -> None:
+    def subscribe(self, session_id: str, callback: Callable[[bytes], None], owner=None) -> None:
+        """owner: 이 구독자의 흐름 제어 주체(pause_read에 같은 값을 준다). None이면 멈추지 않는 구독자."""
         session = self._get(session_id)
         session._subscribers.add(callback)
+        if owner is not None:
+            session._subscriber_owner[callback] = owner
+        self._update_reader(session)
 
     def unsubscribe(self, session_id: str, callback: Callable[[bytes], None]) -> None:
         session = self._sessions.get(session_id)
         if session:
             session._subscribers.discard(callback)
+            owner = session._subscriber_owner.pop(callback, None)
+            if owner is not None and owner not in session._subscriber_owner.values():
+                for req in [r for r, o in session._pause_requesters.items() if o == owner]:
+                    del session._pause_requesters[req]
+            self._update_reader(session)
 
     def _on_readable(self, session_id: str) -> None:
         """S2: add_reader가 fd에 데이터가 준비될 때마다 호출하는 콜백.
@@ -635,7 +670,11 @@ class PTYManager:
                     f"session {session_id}: 구독자 콜백이 {e.__class__.__name__}로 끊김 "
                     f"(누적 {session.dropped_subscribers})"
                 )
-        session._subscribers -= dead
+        if dead:
+            session._subscribers -= dead
+            for cb in dead:
+                session._subscriber_owner.pop(cb, None)
+            self._update_reader(session)
 
     def destroy_session(self, session_id: str) -> None:
         session = self._sessions.pop(session_id, None)
