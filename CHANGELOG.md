@@ -16,6 +16,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- Open remote terminals (`/ws/remote/*`) and host-switch relay sockets (`/ws/hosts/*/relay/*`) now close when this Mac's login session expires or the device is revoked, like local terminals already did. Before, they stayed open until the browser left.
 - Server watchdog launchd agent: run at normal priority instead of `Background` (a restarted server inherited the low priority and answered slowly), pass a fixed Homebrew-aware `PATH` so `fsh restart` finds `cloudflared`, and use the on-disk spelling of the script path. Re-run `fsh watchdog agent install` to refresh an existing agent.
 
 ---
