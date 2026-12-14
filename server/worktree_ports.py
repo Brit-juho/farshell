@@ -16,12 +16,15 @@ worktree.py에서 떼어낸 이유: **이 모듈은 자기 완결적이다.** �
 from __future__ import annotations
 
 import json
+import logging
 import os
 from contextlib import contextmanager
 from pathlib import Path
 
 import store_lock
 import vt_paths
+
+logger = logging.getLogger(__name__)
 
 # 워크트리마다 100씩 띄운다 — 한 워크트리가 프런트·API·스토리북처럼 여러
 # 포트를 쓰는 걸 전제한 간격이다.
@@ -65,7 +68,7 @@ def _load_ports_map() -> dict:
         with open(p, encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError) as e:
-        logger.warning(f"워크트리 상태 파일 읽기 실패({e}) — 빈 상태로 시작")
+        logger.warning("워크트리 상태 파일 읽기 실패(%s) — 빈 상태로 시작", type(e).__name__)
         return {}
     return data if isinstance(data, dict) else {}
 
