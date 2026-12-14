@@ -216,5 +216,6 @@ async def checkpoint_settings(request: Request):
         await asyncio.to_thread(_audit, request, detail, "failed")
         return JSONResponse({"error": res.get("error", "save_failed"), "reason": tr("켠 저장소가 너무 많습니다")}, status_code=409)
     await asyncio.to_thread(_audit, request, detail, "ok")
+    checkpoint_jobs.schedule_repo_sweep(info["key"])     # 기한 지난 ref 정리(끈 저장소도 기한 규칙은 계속 적용된다)
     await checkpoint_jobs._notify()
     return {"ok": True, "enabled": enabled}

@@ -21,6 +21,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Open remote terminals (`/ws/remote/*`) and host-switch relay sockets (`/ws/hosts/*/relay/*`) now close when this Mac's login session expires or the device is revoked, like local terminals already did. Before, they stayed open until the browser left.
 - One-time tickets (`fsh mobile` QR, exposed-port session entry) are issued and consumed under a file lock, so a ticket issued at the same moment is no longer lost and one ticket can no longer be used twice by concurrent requests.
 - Server watchdog launchd agent: run at normal priority instead of `Background` (a restarted server inherited the low priority and answered slowly), pass a fixed Homebrew-aware `PATH` so `fsh restart` finds `cloudflared`, and use the on-disk spelling of the script path. Re-run `fsh watchdog agent install` to refresh an existing agent.
+- Agent turn checkpoints: with a split index, staged edits and staged new files are no longer missing from a snapshot (the file list is now taken against the temporary index); a `turn-end` that waited behind another job keeps its own turn number and «trusted start» verdict instead of taking the next turn's; old checkpoint refs of deleted worktrees and of repositories switched off are now removed by the usual age rules (a sweep 5 minutes after start, every 6 hours and right after switching a repository on or off), instead of staying forever.
 
 ---
 

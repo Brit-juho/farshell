@@ -80,3 +80,35 @@ def test_limit(state, tmp_path, monkeypatch):
     store.set_enabled(mk(tmp_path, "b"), True)
     assert store.set_enabled(mk(tmp_path, "c"), True) == {"ok": False, "error": "too_many"}
     assert len(store.enabled_keys()) == 2
+
+
+def test_turning_off_keeps_the_repo_for_ref_cleanup_until_dropped(state, tmp_path):
+    a, b = mk(tmp_path, "a"), mk(tmp_path, "b")
+    store.set_enabled(a, True)
+    assert store.retired_keys() == []
+    store.set_enabled(a, False)
+    assert store.retired_keys() == [a] and not store.is_enabled(a)
+    assert json.loads((state / "checkpoints.json").read_text())["retired"] == [{"key": a}]
+    store.set_enabled(a, True)                                  # 다시 켜면 정리 대상이 아니라 켠 저장소
+    assert store.retired_keys() == [] and store.is_enabled(a)
+    store.set_enabled(a, False)
+    store.set_enabled(b, True)
+    store.drop_retired(b)                                       # 정리 대상이 아닌 것은 아무 일 없음
+    assert store.retired_keys() == [a] and store.is_enabled(b)
+    store.drop_retired(a)
+    assert store.retired_keys() == [] and store.is_enabled(b)
+    assert "retired" not in json.loads((state / "checkpoints.json").read_text())
+
+
+def test_retired_entries_are_bounded_pruned_and_ignored_when_malformed(state, tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "MAX_REPOS", 2)
+    a, b, c = mk(tmp_path, "a"), mk(tmp_path, "b"), mk(tmp_path, "c")
+    for k in (a, b, c):
+        store.set_enabled(k, True)
+        store.set_enabled(k, False)
+    assert store.retired_keys() == [b, c]                       # 넘치면 오래 끈 것부터 빠진다
+    os.rmdir(b)
+    store.set_enabled(a, True)
+    assert store.retired_keys() == [c]                          # 사라진 저장소는 쓸 때 같이 정리
+    (state / "checkpoints.json").write_text(json.dumps({"version": 1, "repos": [], "retired": ["x", {"key": "rel"}, {"key": a}]}))
+    assert store.retired_keys() == [a] and store.enabled_keys() == frozenset()

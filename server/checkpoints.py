@@ -258,10 +258,16 @@ def _parse_meta(message: str) -> dict:
     return meta
 
 
-def _entries(top: Path, deadline: _Deadline, wt12: str) -> list[dict]:
-    """이 작업 폴더의 체크포인트 ref 전부(세션 키·seq 순). 메타데이터는 커밋 메시지 트레일러에서 읽는다."""
+_WT12_RE = re.compile(r"^[0-9a-f]{12}$")
+
+
+def _entries(top: Path, deadline: _Deadline, wt12: str, *, git_dir: Optional[str] = None) -> list[dict]:
+    """이 작업 폴더의 체크포인트 ref 전부(세션 키·seq 순). 메타데이터는 커밋 메시지 트레일러에서 읽는다.
+    `wt12=""`이면 저장소의 모든 작업 폴더 것(`gc_repo`). `git_dir`를 주면 그 디렉터리를 `--git-dir`로 명시한다."""
     fmt = "%(refname)%01%(objectname)%01%(tree)%01%(parent)%01%(committerdate:unix)%01%(contents)%02"
-    cp = _git(top, deadline, "for-each-ref", f"--format={fmt}", f"{REF_PREFIX}{wt12}/", check=False)
+    pre = ("--git-dir=" + git_dir,) if git_dir else ()
+    cp = _git(top, deadline, *pre, "for-each-ref", f"--format={fmt}", f"{REF_PREFIX}{wt12}/" if wt12 else REF_PREFIX,
+              check=False)
     if cp.returncode != 0:
         return []
     out: list[dict] = []
@@ -275,7 +281,7 @@ def _entries(top: Path, deadline: _Deadline, wt12: str) -> list[dict]:
         ref, commit, tree, parent, ts, message = parts
         rest = ref[len(REF_PREFIX):]                       # <wt12>/<sess>/<seq> | <wt12>/restore/<utc>
         segs = rest.split("/")
-        if len(segs) != 3:
+        if len(segs) != 3 or not _WT12_RE.match(segs[0]):
             continue
         meta = _parse_meta(message)
         if meta.get("checkpoint") != "1":                  # 우리가 만든 것이 아니다
@@ -366,8 +372,10 @@ def _capture_locked(repo: _Repo, deadline: _Deadline, *, kind: str, sess_key: st
             _git(top, deadline, *_INDEX_CFG, "read-tree", repo.head, env=env)
 
         # 2) 대상 경로: 바뀜·지워짐(추적 중) + 추적 안 됨(ignore 제외). 파이썬에서 거른다.
-        tracked = _split_nul(_git(top, deadline, "ls-files", "-z", "-m", "-d").stdout)
-        untracked = _split_nul(_git(top, deadline, "ls-files", "-z", "-o", "--exclude-standard").stdout)
+        #    반드시 **임시 인덱스**와 견준다(env=env). split index 경로에서는 임시 인덱스가 HEAD 내용이라, 사용자 인덱스와 견주면
+        #    스테이징한 수정(작업 파일 = 사용자 인덱스)·스테이징한 새 파일이 목록에서 빠져 스냅샷에 HEAD 내용이 남는다.
+        tracked = _split_nul(_git(top, deadline, *_INDEX_CFG, "ls-files", "-z", "-m", "-d", env=env).stdout)
+        untracked = _split_nul(_git(top, deadline, *_INDEX_CFG, "ls-files", "-z", "-o", "--exclude-standard", env=env).stdout)
         file_cap, total_cap = max_file_bytes(), max_total_bytes()
         keep: list[bytes] = []
         skipped = 0
@@ -592,14 +600,85 @@ def gc(top, *, now: Optional[float] = None, timeout: Optional[float] = None) -> 
             with _lock_for(repo.git_dir).hold(LOCK_WAIT_SECONDS, op="ckpt.gc"):
                 entries = _entries(repo.top, deadline, repo.wt12)
                 doomed = _select_gc(entries, now)
-                if doomed:
-                    stdin = "".join(f"delete {e['ref']}\n" for e in doomed).encode()
-                    _git(repo.top, deadline, "update-ref", "--stdin", input=stdin)
+                _delete_refs(repo.top, deadline, doomed)
                 return {"deleted": len(doomed), "kept": len(entries) - len(doomed)}
         except LockTimeout:
             return {"deleted": 0, "kept": 0, "busy": True}
     except (_Timeout, _GitError, OSError):
         return {"deleted": 0, "kept": 0, "error": True}
+
+
+def _delete_refs(cwd: Path, deadline: _Deadline, doomed: list[dict], *, git_dir: Optional[str] = None) -> None:
+    """ref를 한 트랜잭션으로 지운다. 옛값(읽었을 때의 커밋)을 함께 줘서 그사이 바뀐 ref는 지우지 않는다(트랜잭션째 실패 → 다음 정리 때)."""
+    if not doomed:
+        return
+    for e in doomed:                                       # 이중 안전: 우리 이름공간 밖은 절대 지우지 않는다
+        if not e["ref"].startswith(REF_PREFIX) or "\n" in e["ref"] or " " in e["ref"]:
+            raise _GitError("update-ref", -1)
+    pre = ("--git-dir=" + git_dir,) if git_dir else ()
+    stdin = "".join(f"delete {e['ref']} {e['commit']}\n" for e in doomed).encode()
+    _git(cwd, deadline, *pre, "update-ref", "--stdin", input=stdin)
+
+
+def _admin_dirs(common: str) -> dict[str, str]:
+    """이 저장소의 작업 폴더 git 디렉터리들(`wt12` → 실경로): 주 작업 폴더(= 공통 디렉터리)와 `worktrees/<이름>` 전부.
+    여기 없는 `wt12`의 ref는 그 작업 폴더가 지워진(`git worktree remove`/`prune`) 것이다 — 캡처가 다시 올 일이 없다."""
+    out = {hashlib.sha1(common.encode("utf-8", "surrogateescape")).hexdigest()[:12]: common}
+    wdir = os.path.join(common, "worktrees")
+    try:
+        names = os.listdir(wdir)
+    except OSError:
+        names = []
+    for n in names:
+        p = os.path.realpath(os.path.join(wdir, n))
+        if os.path.isdir(p):
+            out[hashlib.sha1(p.encode("utf-8", "surrogateescape")).hexdigest()[:12]] = p
+    return out
+
+
+def gc_repo(key: str, *, now: Optional[float] = None, timeout: Optional[float] = None) -> dict:
+    """저장소 **전체**(모든 작업 폴더 — 지워진 worktree 것 포함)의 오래된 ref를 `gc`와 같은 규칙으로 지운다. 캡처가 더는 안 오는
+    곳(끈 저장소·지운 worktree·끝난 세션)도 기한 규칙이 적용되게 하려고 주기적으로·켜기/끄기 때 부른다. 객체는 건드리지 않는다.
+
+    `key` = `repo_key()`의 키(git 공통 디렉터리 실경로). 규칙은 작업 폴더(`wt12`)마다 따로 적용하고, 살아 있는 작업 폴더는 캡처와 같은
+    잠금을 쥔다(못 쥐면 그 작업 폴더만 건너뛴다). 지운 worktree의 ref도 **즉시 지우지 않고** 같은 기한 규칙(마지막 체크포인트 뒤
+    `VT_CKPT_KEEP_DAYS`)으로 사라진다 — 잠깐 안 보이는 경로(꺼낸 외장 디스크)를 지워진 것으로 오판해도 잃지 않게.
+    결과: `{deleted, kept, busy, gone}` (`gone` = 저장소가 사라짐, `kept` = 남은 ref 수). 실패하면 `error: True`."""
+    now = time.time() if now is None else now
+    out = {"deleted": 0, "kept": 0, "busy": 0, "gone": False}
+    if not isinstance(key, str) or not key.startswith("/") or "\0" in key:
+        return {**out, "error": True}
+    common = os.path.realpath(key)
+    if not os.path.isdir(common) or not os.path.isfile(os.path.join(common, "HEAD")):
+        return {**out, "gone": True}
+    deadline = _Deadline(timeout if timeout and timeout > 0 else timeout_seconds())
+    cwd = Path(common)
+    try:
+        groups: dict[str, list[dict]] = {}
+        for e in _entries(cwd, deadline, "", git_dir=common):
+            groups.setdefault(e["wt12"], []).append(e)
+        admins = _admin_dirs(common)
+        for wt12, entries in groups.items():
+            gd = admins.get(wt12)
+            try:
+                if gd is not None:
+                    with _lock_for(gd).hold(LOCK_WAIT_SECONDS, op="ckpt.gc"):
+                        # 잠금을 쥔 뒤 다시 읽는다(그사이 캡처가 만든 것까지 보고 정한다).
+                        entries = _entries(cwd, deadline, wt12, git_dir=common)
+                        doomed = _select_gc(entries, now)
+                        _delete_refs(cwd, deadline, doomed, git_dir=common)
+                else:
+                    doomed = _select_gc(entries, now)
+                    _delete_refs(cwd, deadline, doomed, git_dir=common)
+            except LockTimeout:
+                out["busy"] += 1
+                out["kept"] += len(entries)
+                continue
+            out["deleted"] += len(doomed)
+            out["kept"] += len(entries) - len(doomed)
+        return out
+    except (_Timeout, _GitError, OSError):
+        return {**out, "error": True}
 
 
 def _select_gc(entries: list[dict], now: float) -> list[dict]:

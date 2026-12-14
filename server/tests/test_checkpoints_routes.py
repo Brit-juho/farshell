@@ -129,7 +129,9 @@ def test_routes_are_declared_human_and_out_of_the_relay_and_socket_lists():
 # --- 설정 -----------------------------------------------------------------------
 
 
-def test_enable_and_disable_are_audited_without_paths(client, repo, tmp_path):
+def test_enable_and_disable_are_audited_without_paths(client, repo, tmp_path, monkeypatch):
+    swept = []
+    monkeypatch.setattr(checkpoint_jobs, "schedule_repo_sweep", swept.append)
     r = client.put("/api/checkpoints/settings", json={"repo": str(repo), "enabled": True})
     assert r.status_code == 200 and r.json() == {"ok": True, "enabled": True}
     key = checkpoints.repo_key(repo)["key"]
@@ -141,6 +143,7 @@ def test_enable_and_disable_are_audited_without_paths(client, repo, tmp_path):
     assert str(repo) not in json.dumps(rows) and key not in json.dumps(rows)
     assert client.put("/api/checkpoints/settings", json={"repo": str(repo), "enabled": False}).status_code == 200
     assert not checkpoint_store.is_enabled(key)
+    assert swept == [key, key]                             # 켜기·끄기 직후 그 저장소의 ref 기한 정리를 예약한다
 
 
 def test_a_linked_worktree_enables_the_whole_repository(client, repo, tmp_path):
@@ -259,7 +262,7 @@ def test_hook_response_does_not_wait_for_the_capture(client, repo, monkeypatch):
     assert client.put("/api/checkpoints/settings", json={"repo": str(repo), "enabled": True}).status_code == 200
     started = []
 
-    def slow(s, kind, pre_trusted):
+    def slow(s, kind, *a):
         started.append(kind)
         time.sleep(2.0)
         return {"status": "ok"}
