@@ -37,7 +37,14 @@ inside git, so linked worktrees belong to their main repository; otherwise that 
   `originator=codex-tui` for Codex — desktop apps, `claude -p` and `codex exec` are not projects) whose `cwd` is inside the browse roots and not a
   temp folder sets `conversations.workspace_id` and, the first time, `projects.registered`. A CLI running in a FarShell tmux session registers its
   project at once from the hook (`inventory._register_cli`). Child conversations, unknown launches and gone folders are skipped with a reason
-  (`skip:*`); a deleted worktree folder is mapped to its repository through the recorded workspaces.
+  (`skip:*`).
+- **Worktrees are not recorded.** A linked worktree is part of its repository, not a place of its own: `inspect_workspace` resolves a
+  folder inside one to the main checkout (`kind: checkout`), so sessions and conversations there sit on the main checkout's workspace row,
+  and `discover_projects` records main checkouts only. Which worktree a live session is in comes from the Git `context`, never from the
+  catalog. Older catalogs had a `workspaces` row per worktree (`kind: worktree`, never cleaned up); `inventory.fold_worktree_workspaces`
+  removes them on every discovery pass (idempotent), re-pointing any session or conversation to the main checkout row first. A conversation
+  not yet placed whose worktree folder was already deleted finds its repository through conversations already placed from that folder
+  (their `cwd`); with none, it is skipped as `skip:gone`.
 - **Identity (v4).** A project is identified by its **real path**, nothing the operating system can renumber. `projects.locator` is
   `git:<canonical .git dir>` or `directory:<canonical folder>` (`inventory.inspect_workspace`) — it used to carry the disk device number
   and inode, and macOS renumbers the device across reboots, so after a restart the same repository was registered again as a new project

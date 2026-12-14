@@ -316,6 +316,8 @@ def _build_entry(
     ahead, behind, changed = _status_summary(path)
     sessions = _sessions_for_path(path, all_panes, wt_id, claims)
     ports = ports_map.get(wt_id, {}).get("ports")
+    # FarShell이 만든 워크트리(`~/.worktrees/` 아래이거나 포트 기록이 있음)인가 — 저장소 시트가 외부 워크트리를 접어 둘 때 쓴다.
+    owned = is_main or wt_id in ports_map or _is_within(path, Path.home() / ".worktrees")
 
     return {
         "id": wt_id,
@@ -324,6 +326,7 @@ def _build_entry(
         "path": str(path),
         "branch": branch,
         "isMain": is_main,
+        "owned": owned,
         "head": head,
         "ahead": ahead,
         "behind": behind,
@@ -390,9 +393,16 @@ def _discover_all() -> list[dict]:
             worktrees[hashlib.sha1(f"{repo_top}{path}".encode()).hexdigest()[:12]] = path
     claims = _claim_untagged(all_panes, worktrees)
     for blocks, repo_top, remote in repos:
+        # 폴더가 지워졌는데 git 등록만 남은 워크트리 수 — 메인 항목에 싣는다(`git worktree prune` 대상).
+        # 그 항목은 목록에 싣지 않는다 — 열 수도 지울 수도 없는 죽은 행이다.
+        prunable = sum(1 for b in blocks if "prunable" in b)
         for b in blocks:
+            if "prunable" in b:
+                continue
             item = _build_entry(b, repo_top, all_panes, ports_map, remote, claims)
             if item:
+                if item["isMain"]:
+                    item["prunable"] = prunable
                 out.append(item)
     return out
 
@@ -815,6 +825,22 @@ def delete_worktree(wt_id: str, *, force: bool = False, kill_sessions: bool = Fa
     _remove_ports_entry(wt_id)
     invalidate_cache()
     return {"ok": True, "removed": str(path)}
+
+
+def prune_worktrees(repo: str) -> dict:
+    """폴더가 지워진 워크트리의 git 등록을 지운다(`git worktree prune`). 목록에 있는 메인 저장소만 받는다 —
+    임의 경로에서 git을 돌리지 않는다. 폴더가 남아 있는 워크트리는 git이 건드리지 않는다."""
+    if not isinstance(repo, str) or not repo:
+        raise WorktreeError(400, {"error": tr("저장소 경로가 필요합니다")})
+    main = next((w for w in list_worktrees(force=True) if w.get("isMain") and w.get("repo") == repo), None)
+    if not main:
+        raise WorktreeError(404, {"error": tr("저장소를 찾을 수 없습니다")})
+    before = int(main.get("prunable") or 0)
+    rc, _, err = _git(["worktree", "prune"], cwd=Path(main["repo"]))
+    if rc != 0:
+        raise WorktreeError(500, {"error": tr("git worktree prune 실패"), "detail": err.decode("utf-8", errors="replace")})
+    invalidate_cache()
+    return {"ok": True, "pruned": before}
 
 
 # --- CLI (bin/fsh 가 서버 없이 직접 호출 — queue_store.py 와 같은 방식) ------------

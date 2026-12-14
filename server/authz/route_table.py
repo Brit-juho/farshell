@@ -285,6 +285,7 @@ _ROWS: tuple = (
     ("POST", "/api/worktrees/hidden", auth()),
     ("GET", "/api/worktrees/precheck", auth()),
     ("POST", "/api/worktrees", auth()),
+    ("POST", "/api/worktrees/prune", auth()),
     ("DELETE", "/api/worktrees/{wt_id}", auth()),
     ("POST", "/api/worktrees/{wt_id}/open", auth()),
 # --- routes/repos.py

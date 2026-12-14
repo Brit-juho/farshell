@@ -331,16 +331,22 @@
   flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
   font:600 var(--fs-base) var(--font-mono); color:var(--color-txt);
 }
-/* 부가 워크트리 카드에서만 보이는 소속 저장소 이름 — 본체 카드는 이름
-   자체가 저장소 이름이라 따로 안 붙인다. */
-.vt-repovis-wt-repo {
-  flex:none; color:var(--color-muted); font:400 var(--fs-xs) var(--font-mono);
-}
 .vt-repovis-path {
   flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
   text-align:right; color:var(--color-sub); font:400 var(--fs-xs) var(--font-mono);
 }
-.vt-repovis-wt-empty { color:var(--color-muted); font:400 var(--fs-xs) var(--font-mono); }
+/* 저장소 카드 안의 워크트리 줄 — 워크트리는 저장소의 하위라 왼쪽 선으로 들여 묶는다. */
+.vt-repovis-wtlist {
+  display:flex; flex-direction:column; gap:calc(var(--spacing) * 0.5);
+  margin-left:calc(var(--spacing) * 2); padding-left:calc(var(--spacing) * 3); border-left:1px solid var(--line);
+}
+.vt-repovis-wtrow { display:flex; align-items:center; flex-wrap:wrap; gap:calc(var(--spacing) * 1.5); min-height:28px; }
+.vt-repovis-wtrow .vt-repovis-wt-branch { flex:1 1 0; font-weight:400; font-size:var(--fs-sm); }
+/* 머리 줄: 저장소 이름이 경로보다 먼저 자리를 갖는다 — 좁은 폭(폰)에서 이름이 한 글자로 잘리지 않게. */
+.vt-repovis-wt-head > .vt-repovis-wt-branch { flex:0 1 auto; min-width:4ch; }
+.vt-repovis-wt-head > .vt-repovis-path { flex:1 1 0; }
+.vt-repovis-wtrow-actions { display:flex; gap:calc(var(--spacing) * 1); margin-left:auto; }
+.vt-repovis-more { align-self:flex-start; color:var(--color-sub); }
 .vt-repovis-sessions { display:flex; flex-wrap:wrap; gap:calc(var(--spacing) * 1); }
 /* 세션 칩 — 클릭하면 열거나(웹 세션 있으면 전환) 깨운다(없으면 attach),
    Rail.tsx의 openRow와 같은 의미론. 이 시트의 일은 탐색이 아니라 관리라

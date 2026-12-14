@@ -2385,7 +2385,6 @@ window.__VT_I18N = {
   "세션 생성 실패 ({status})": "Couldn't create session ({status})",
   "세션 서명키(VT_AUTH_SESSION_KEY) 자동 생성": "Session signing key (VT_AUTH_SESSION_KEY) generated automatically",
   "세션 선택": "Choose session",
-  "세션 없음": "No sessions",
   "세션 열기 실패: {name}": "Couldn't open session {name}",
   "세션 열기 실패: {name} ({status})": "Couldn't open session {name} ({status})",
   "세션 이름 변경 실패": "Couldn't rename session",
@@ -5687,5 +5686,14 @@ window.__VT_I18N = {
   "전역 statusLine이 명령 형식이 아니라 감쌀 수 없습니다": "The global statusLine is not a command, so it cannot be wrapped",
   "전역 statusLine이 명령 형식이 아니라 수집할 수 없습니다": "The global statusLine is not a command, so usage cannot be collected",
   "전역 ~/.claude/settings.json의 statusLine을 FarShell 수집 스크립트로 감쌉니다. 원래 statusLine은 그대로 실행되고, 사용량 값만 따로 기록됩니다. 바꾸기 전 settings.json.vtbak으로 백업합니다.": "Wraps the statusLine in the global ~/.claude/settings.json with the FarShell collection script. Your original statusLine still runs unchanged; only the usage values are recorded separately. A backup is saved as settings.json.vtbak first.",
-  "전역 설정을 읽지 못했습니다": "Could not read the global settings"
+  "전역 설정을 읽지 못했습니다": "Could not read the global settings",
+  "외부 워크트리 {n}개": "{n} external worktrees",
+  "외부 워크트리 접기": "Hide external worktrees",
+  "폴더 없는 워크트리 {n}개 정리": "Clean up {n} worktrees with missing folders",
+  "폴더가 지워진 워크트리의 git 등록만 지웁니다(git worktree prune)": "Removes only the git registration of worktrees whose folder is gone (git worktree prune)",
+  "정리에 실패했습니다": "Cleanup failed",
+  "(분리된 HEAD)": "(detached HEAD)",
+  "저장소 경로가 필요합니다": "A repository path is required",
+  "저장소를 찾을 수 없습니다": "Repository not found",
+  "git worktree prune 실패": "git worktree prune failed"
 };

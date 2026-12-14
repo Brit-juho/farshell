@@ -14,6 +14,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 - Resume an ended conversation with a chosen account (Claude: the conversation is copied into that account's folder, the original is kept) and/or with permission checks skipped (bypass). New items in the ended-conversation menu: "Resume with an account…", "Resume with bypass", and both; bypass asks for confirmation first. Human browser sessions only.
 
+### Changed
+
+- Worktrees are part of their repository, not places of their own. The session catalog no longer records a workspace row per linked worktree (sessions and conversations there sit on the main checkout), and the rows older versions piled up — one per worktree ever seen, never cleaned — are folded into the main checkout and removed on the next discovery pass. Conversations, sessions and their history are kept.
+- Repository management sheet: one card per repository with its worktrees as indented rows inside it (no more 「세션 없음」 cards per worktree). Worktrees made outside FarShell fold into an 「외부 워크트리 N개」 (external worktrees) toggle, and registrations whose folder is gone are no longer listed — a 「폴더 없는 워크트리 N개 정리」 button runs `git worktree prune` (`POST /api/worktrees/prune`).
+
 ### Fixed
 
 - Server watchdog launchd agent: run at normal priority instead of `Background` (a restarted server inherited the low priority and answered slowly), pass a fixed Homebrew-aware `PATH` so `fsh restart` finds `cloudflared`, and use the on-disk spelling of the script path. Re-run `fsh watchdog agent install` to refresh an existing agent.

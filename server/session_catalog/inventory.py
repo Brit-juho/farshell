@@ -132,6 +132,10 @@ def inspect_workspace(cwd):
             path = canonical_path(path)
             locator = f"directory:{path}"
             project_path, kind = path, "directory"
+        if kind == "worktree":
+            # 링크드 워크트리는 저장소의 한 작업 폴더일 뿐이다 — 작업 공간 행을 따로 만들지 않고 본 체크아웃 자리로 모은다.
+            # 어느 워크트리에서 도는지는 화면이 git 맥락(session_context)에서 읽는다.
+            path, kind = project_path, "checkout"
         marker = path.stat()
         return {"locator": locator, "project_path": str(project_path), "project_kind": "git" if roots else "directory",
                 "path": str(path), "kind": kind, "incarnation": str(marker.st_ino)}
@@ -485,6 +489,32 @@ def _migrate_aliases_once():
     _alias_migrated = True
 
 
+def fold_worktree_workspaces(db) -> int:
+    """예전에 워크트리마다 만들어 둔 작업 공간 행(kind='worktree')을 없앤다. 그 행을 가리키던 세션·대화는 같은 저장소의
+    본 체크아웃 행으로 옮기고, 본 체크아웃 행이 없으면 그 행 하나를 본 체크아웃으로 바꿔 쓴다. 대화·세션은 지우지 않는다.
+    멱등이다(남은 worktree 행이 없으면 아무것도 안 한다)."""
+    rows = db.execute("SELECT w.id,w.project_id,p.path AS ppath FROM workspaces w JOIN projects p ON p.id=w.project_id"
+                      " WHERE w.kind='worktree'").fetchall()
+    for r in rows:
+        keep = db.execute("SELECT id FROM workspaces WHERE project_id=? AND kind='checkout' ORDER BY rowid LIMIT 1",
+                          (r["project_id"],)).fetchone()
+        used = sum(db.execute(f"SELECT count(*) FROM {t} WHERE workspace_id=?", (r["id"],)).fetchone()[0]
+                   for t in ("sessions", "conversations"))
+        if keep:
+            for t in ("sessions", "conversations"):
+                db.execute(f"UPDATE {t} SET workspace_id=? WHERE workspace_id=?", (keep["id"], r["id"]))
+            db.execute("DELETE FROM workspaces WHERE id=?", (r["id"],))
+        elif used:
+            try:
+                inc = str(Path(r["ppath"]).stat().st_ino)
+            except OSError:
+                continue                       # 본 폴더를 못 읽으면 건드리지 않는다(다음에 다시)
+            db.execute("UPDATE workspaces SET kind='checkout',path=?,incarnation=? WHERE id=?", (r["ppath"], inc, r["id"]))
+        else:
+            db.execute("DELETE FROM workspaces WHERE id=?", (r["id"],))
+    return len(rows)
+
+
 def discover_projects():
     """Retain discovered workspaces even when no terminal is running there."""
     import worktree
@@ -492,11 +522,12 @@ def discover_projects():
     placements = []
     deadline = time.monotonic() + 5
     for item in items[:500]:
-        if item.get('path'):
+        if item.get('path') and item.get('isMain'):      # 링크드 워크트리는 기록하지 않는다(저장소의 본 체크아웃만)
             placements.append((inspect_workspace(item['path']),item.get('branch')))
         if time.monotonic() >= deadline:
             break
     with database(write=True) as db:
+        fold_worktree_workspaces(db)
         for placement, branch in placements:
             wid = workspace(db, placement)
             if wid:

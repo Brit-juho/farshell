@@ -56,6 +56,7 @@ def _group_by_repo(items: list[dict]) -> list[dict]:
             "path": repo,
             "name": main.get("repoName") or repo,
             "remote": main.get("remote"),
+            "prunable": int(main.get("prunable") or 0),
             "worktrees": wts,
         })
     return out

@@ -84,7 +84,9 @@ def test_catalog_places_a_claude_worktree_under_its_repository(repo):
     from session_catalog import inventory
     main, tree = repo
     placement = inventory.inspect_workspace(str(tree))
-    assert placement and placement["kind"] == "worktree" and placement["project_path"] == str(main)
+    # 워크트리는 저장소의 하위 — 작업 공간도 본 체크아웃 자리로 모인다(워크트리 행을 따로 만들지 않는다).
+    assert placement and placement["kind"] == "checkout" and placement["project_path"] == str(main)
+    assert placement["path"] == str(main)
 
 
 @pytest.mark.parametrize("parent_kind", ["external", "claude"])
@@ -103,7 +105,7 @@ def test_nested_worktree_context_and_catalog_follow_registered_git_links(repo, p
     assert data["status"] == "ready" and data["branch"] == "child"
     assert data["worktree"]["repositoryRoot"] == str(main)
     placement = inventory.inspect_workspace(str(tree))
-    assert placement and placement["kind"] == "worktree"
+    assert placement and placement["kind"] == "checkout" and placement["path"] == str(main)
     assert placement["project_path"] == str(main)
     for raw in (tree, tree / "source.txt"):
         with pytest.raises(fsguard.FsDenied):
