@@ -51,6 +51,14 @@ export function blockedLine(it) {
     : t('차단됨: {reason}', { reason });
 }
 
+/** 다른 에이전트가 보낸 메시지인데 보낸 쪽 세션을 서버가 확인하지 못했으면(기본값 — 자기 신고) 꼬리표 {text, tip}, 아니면 null.
+ * 서버가 `source.senderVerified === false`로 명시한 항목만 — 옛 항목(필드 없음)과 사람이 넣은 항목에는 붙이지 않는다. */
+export function unverifiedSenderTag(it) {
+  const src = it && it.source;
+  if (!src || !src.agentMsg || src.senderVerified !== false) return null;
+  return { text: t('미검증'), tip: t('다른 에이전트가 보낸 메시지입니다. 보낸 쪽 세션은 서버가 확인하지 못한 자기 신고입니다') };
+}
+
 export function showQueue(opts = {}) {
       const panel = openPanel({
         paneHost: opts.paneHost || null,
@@ -227,6 +235,16 @@ export function showQueue(opts = {}) {
           tgt.title = t('대상 세션 — 비워두면 음성과 같은 자동 타깃 규칙을 따릅니다');
         }
         head.appendChild(tgt);
+
+        const unv = unverifiedSenderTag(it);
+        if (unv) {
+          const tag = document.createElement('span');
+          tag.className = 'vt-ptag';
+          tag.dataset.tone = 'wait';
+          tag.textContent = unv.text;
+          tag.title = unv.tip;
+          head.appendChild(tag);
+        }
 
         const st = document.createElement('span');
         st.className = 'vt-q-sub';

@@ -25,3 +25,12 @@ test('자동 재시도 중이면 횟수가 붙는다', async () => {
   const m = await load();
   assert.strictEqual(m.blockedLine({ blocked_reason: 'authz_unavailable', blocked_text: '권한 저장소를 읽지 못했습니다', retry_at: 5, attempts: 2 }), '차단됨: 권한 저장소를 읽지 못했습니다 — 자동 재시도 (2회째)');
 });
+
+test('보낸 쪽 미검증 꼬리표 — 서버가 senderVerified:false 로 명시한 에이전트 메시지에만', async () => {
+  const m = await load();
+  assert.strictEqual(m.unverifiedSenderTag({ source: { agentMsg: 'a'.repeat(12), senderVerified: false } }).text, '미검증');
+  assert.strictEqual(m.unverifiedSenderTag({ source: { agentMsg: 'a'.repeat(12), senderVerified: true } }), null);
+  assert.strictEqual(m.unverifiedSenderTag({ source: { agentMsg: 'a'.repeat(12) } }), null);   // 옛 항목
+  assert.strictEqual(m.unverifiedSenderTag({ source: { delegation: 'd1', senderVerified: false } }), null);
+  assert.strictEqual(m.unverifiedSenderTag({ text: '사람이 넣은 항목' }), null);
+});

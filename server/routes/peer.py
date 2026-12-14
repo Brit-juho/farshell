@@ -804,12 +804,19 @@ async def peer_agent_message(request: Request, grant: dict, data: bytes):
             claimed_hop=int(body.get("hop") or 0), msg_id=str(body.get("id") or ""),
             conv=str(body.get("conv") or ""), authz=ticket,
             from_alias=str(body.get("fromAlias") or ""),   # 보낸 맥의 별칭(표시용, 옛 맥은 안 보냄)
+            # 보낸 맥이 자기 호출자를 확인했다고 서명한 본문에 적었을 때만(옛 맥은 필드 없음 → 미검증).
+            sender_verified=body.get("senderVerified") is True,
         )
     except agent_msg.MessageError as e:
         return JSONResponse({"error": e.code, "reason": e.reason},
                             status_code=e.status), f"거절: {e.code}"
     except (TypeError, ValueError):
         return JSONResponse({"error": "bad_body"}, status_code=400), "잘못된 필드"
+    if msg.get("duplicate"):
+        # 같은 맥이 같은 id 를 다시 보냈다(재시도) — 처음 결과만 돌려준다. 큐는 건드리지 않는다.
+        return ({"ok": True, "id": msg["id"], "conv": msg["conv"], "hop": msg["hop"],
+                 "status": msg.get("status") or agent_msg.STATUS_QUEUED, "immediate": False, "duplicate": True},
+                f"중복 무시 #{msg['id']}")
     immediate = agent_msg.maybe_drain(to_session)
     return ({"ok": True, "id": msg["id"], "conv": msg["conv"], "hop": msg["hop"],
              "status": msg["status"], "immediate": immediate},

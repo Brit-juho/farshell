@@ -63,7 +63,10 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {
             "to": {"type": "string", "description": "'세션' 또는 '호스트/세션' (예: 'dev', 'M5/api')"},
             "text": {"type": "string", "description": "보낼 내용(최대 4000자, 한 문단으로 전달된다)"},
-            "reply_to": {"type": "string", "description": "답장이면 받은 메시지의 id(12자리)"}},
+            "reply_to": {"type": "string", "description": "답장이면 받은 메시지의 id(12자리)"},
+            "request_id": {"type": "string", "description": (
+                "선택. 이 호출을 가리키는 임의의 값(영문·숫자·-_ 8~64자). 응답이 오지 않아(시간 초과) 같은 메시지를 "
+                "다시 보낼 때 같은 값을 넣으면 한 번만 전달된다")}},
             "required": ["to", "text"], "additionalProperties": False},
     },
     {
@@ -469,6 +472,7 @@ def tool_send_message(args: dict) -> tuple[str, bool]:
     body = {
         "to": args.get("to", ""), "text": args.get("text", ""),
         "replyTo": args.get("reply_to") or None,
+        "requestId": args.get("request_id") or None,
         "pane": os.environ.get("TMUX_PANE"), "tmux": os.environ.get("TMUX"),
         "cwd": os.getcwd(),
     }
@@ -478,10 +482,15 @@ def tool_send_message(args: dict) -> tuple[str, bool]:
                 f"(요청 {data.get('requestId')}) 사용자가 FarShell 화면에서 승인합니다."), False
     if status != 200 or not data.get("ok"):
         return f"보내지 못했습니다: {_fail(status, data)}", True
+    if data.get("duplicate"):
+        return (f"이미 보낸 요청입니다(같은 request_id) · id {data['id']} · 대화 {data['conv']} · {data['to']} — "
+                "다시 보내지 않았습니다."), False
     when = ("받는 에이전트가 쉬고 있어 곧 입력됩니다" if data.get("immediate")
             else "받는 에이전트가 작업을 마치면 입력됩니다(상태를 모르면 사람이 수동으로 전달)")
+    unverified = "" if data.get("senderVerified") is not False else (
+        " 받는 쪽에는 보낸 세션이 「미검증」으로 표시됩니다(서버가 이 호출의 세션을 확인하지 못함).")
     return (f"보냄 · id {data['id']} · 대화 {data['conv']} · {data['to']} · {when}. "
-            "답장은 이 세션에 새 입력으로 도착합니다."), False
+            f"답장은 이 세션에 새 입력으로 도착합니다.{unverified}"), False
 
 
 def tool_read_messages(args: dict) -> tuple[str, bool]:
@@ -505,7 +514,9 @@ def tool_read_messages(args: dict) -> tuple[str, bool]:
                  if m.get("dir") == "in" else
                  f"이 맥/{mine(frm.get('session'))} → {to.get('hostLabel') or to.get('host')}/{to.get('session')}")
         reason = f" ({m['reason']})" if m.get("reason") else ""
-        rows.append(f"#{m['id']} [{m.get('status')}{reason}] 대화 {m.get('conv')} · {arrow}: {m.get('text', '')}")
+        # 보낸 쪽을 서버가 확인하지 못한 메시지(자기 신고). 옛 기록(필드 없음)은 확인 여부를 모르니 같은 쪽으로 표시한다.
+        unverified = " [보낸 쪽 미검증]" if m.get("senderVerified") is not True else ""
+        rows.append(f"#{m['id']} [{m.get('status')}{reason}] 대화 {m.get('conv')} · {arrow}{unverified}: {m.get('text', '')}")
     return "\n".join(rows) or "기록이 없습니다", False
 
 
