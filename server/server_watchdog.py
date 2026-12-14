@@ -342,16 +342,41 @@ def summary() -> str:
     return "\n".join(lines)
 
 
+def _disk_path(p: Path) -> str:
+    """디스크에 적힌 대소문자 그대로의 절대 경로. macOS 는 대소문자를 가리지 않아 `~/gitHub/...`로
+    실행해도 `resolve()`가 그 철자를 그대로 돌려주므로, 열린 파일의 실제 경로(F_GETPATH)를 쓴다."""
+    try:
+        fd = os.open(p, os.O_RDONLY)
+        try:
+            return os.fsdecode(fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0])
+        finally:
+            os.close(fd)
+    except (OSError, AttributeError, ValueError):
+        return str(p.resolve())
+
+
+def _agent_path() -> str:
+    """launchd 는 PATH 를 /usr/bin:/bin:/usr/sbin:/sbin 으로 준다. 그대로면 재시작한 `fsh`가
+    Homebrew 의 cloudflared·tmux 를 못 찾는다(“cloudflared 미설치”로 터널 복구 실패)."""
+    extra = [str(Path.home() / ".local" / "bin"), "/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin"]
+    base = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+    return ":".join([d for d in extra if os.path.isdir(d)] + base)
+
+
 def write_plist(path: str) -> None:
     import plistlib
     data = {
         "Label": "com.farshell.server-watchdog",
-        "ProgramArguments": [sys.executable, str(Path(__file__).resolve()), "--mode", "launchd"],
+        # sys.executable 은 venv 의 python 링크 그대로 둔다(따라가면 venv 밖 인터프리터가 된다).
+        "ProgramArguments": [sys.executable, _disk_path(Path(__file__)), "--mode", "launchd"],
         "RunAtLoad": True,
         # 비정상 종료면 다시 띄운다. VT_SERVER_WATCHDOG=0 으로 스스로 끝낸 경우(종료 코드 0)는 그대로 둔다.
         "KeepAlive": {"SuccessfulExit": False},
         "ThrottleInterval": 30,
-        "ProcessType": "Background",
+        # Background 로 두면 워치독이 다시 띄운 서버까지 백그라운드 등급(우선순위 4, CPU·I/O 제한)을
+        # 물려받아 다른 작업이 CPU 를 쓰는 동안 응답하지 못하고 재시작을 반복한다.
+        "ProcessType": "Standard",
+        "EnvironmentVariables": {"PATH": _agent_path()},
         "StandardOutPath": str(_run_dir() / "vt-server-watchdog-agent.log"),
         "StandardErrorPath": str(_run_dir() / "vt-server-watchdog-agent.log"),
     }
