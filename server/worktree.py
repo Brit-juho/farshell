@@ -1,7 +1,7 @@
 """워크트리 발견·생성·삭제 — N8/N44 (30-worktree.md). ADR-20: 정보구조의 주어는 워크트리다.
 
 지켜야 할 것:
-  1. 모든 git 호출은 subprocess **list** 인자 + cwd + timeout=10. 셸 문자열 금지
+  1. 모든 git 호출은 subprocess **list** 인자 + cwd + timeout=10(`worktree add`만 WORKTREE_ADD_TIMEOUT). 셸 문자열 금지
      (30-worktree.md §2).
   2. 경로 검증은 전부 `fsguard.resolve_under_roots`를 통과시킨다 — 여기서 새
      경계 검사 로직을 만들지 않는다(90-verification.md §4-3, 검사 위치 단일 원칙).
@@ -30,6 +30,7 @@ import git_safe
 import mcp_env
 import session_names
 import tmux_runner
+import worktree_links
 from resilience import mounts as res_mounts, proc as res_proc, scan as res_scan
 from resilience.locks import TimedLock
 # 순수 파서는 worktree_parse.py로 옮겼다. **이름은 여기 그대로 남긴다** —
@@ -66,6 +67,11 @@ CACHE_TTL_SEC = 75.0
 # 서버가 오래 idle이었다가 처음 열린 화면이 2분 전 상태를 보면 안 된다.
 CACHE_STALE_SEC = 120.0
 GIT_TIMEOUT = 10.0
+# `git worktree add`만 따로 긴 기한을 준다. 체크아웃 + 저장소 post-checkout 훅(사용자가 요청한 동작이라 훅이 돈다)은
+# 큰 저장소에서 10초를 쉽게 넘는다. 프런트(WorktreeDialog)는 120초를 기다리므로, 그 뒤에 남는 단계
+# (목록 재탐색 실측 1~2초·탐색 잠금 대기 최대 DISCOVER_WAIT_SEC 8초·tmux 호출 각 10초 기한)와 실패 시 되돌리기를
+# 마치고도 화면이 포기하기 전에 답하도록 90초로 둔다. 넘기면 방금 만든 것만 되돌린다(_rollback_add).
+WORKTREE_ADD_TIMEOUT = 90.0
 MAX_SCAN_DEPTH = 3
 # 디렉터리 순회(자식 프로세스)의 기한. 정상 순회는 수 ms 다(실측 0.003초). 이 시간을 넘기면 마지막으로
 # 들어가던 디렉터리를 격리 목록에 올리고 직전 목록을 계속 쓴다(resilience/scan.py).
@@ -148,14 +154,14 @@ def _is_within(child: Path, parent: Path) -> bool:
 
 def _status_summary(path: Path) -> tuple[int, int, dict]:
     """(ahead, behind, changed). 세션 목록의 위치 요약(session_context)과 같은 정의다: 바뀐 파일 수는 status 줄 수
-    (추적 안 하는 파일 포함), +/−는 HEAD 기준 numstat, ahead/behind는 같은 status 호출의 헤더.
+    (추적 안 하는 파일 포함, FarShell이 건 node_modules 링크는 뺌 — worktree_links), +/−는 HEAD 기준 numstat, ahead/behind는 같은 status 호출의 헤더.
     예전에는 여기만 shortstat(추적 파일만)과 별도 rev-list를 써서 같은 트리가 두 화면에서 다른 숫자를 보였다."""
     from routes.git import _collect_status
     data = _collect_status(path, top=path)
     if data.get("error") or not data.get("repo"):
         return 0, 0, {"files": 0, "add": 0, "del": 0}
     return (int(data.get("ahead") or 0), int(data.get("behind") or 0),
-            {"files": len(data.get("files") or []), "add": int(data.get("insertions") or 0), "del": int(data.get("deletions") or 0)})
+            {"files": len(worktree_links.drop_own_link(path, data.get("files") or [])), "add": int(data.get("insertions") or 0), "del": int(data.get("deletions") or 0)})
 
 
 # --- 세션 매핑 -----------------------------------------------------------------
@@ -678,6 +684,60 @@ def _validate_create_body(body: dict) -> tuple[str, str, str, str, dict, str, st
     return repo_raw, base, name, branch, ports_cfg, node_modules_mode, env_mode, agent_name
 
 
+def _main_repo(repo_path: Path) -> Path:
+    """연결된 워크트리 경로를 받아도 메인 저장소(`git worktree list` 첫 항목)로 바꾼다.
+
+    목록(_discover_all)은 id를 `sha1(메인 저장소 + 워크트리 경로)`로 만들고 메인 저장소 이름으로 폴더를 정한다.
+    만들기가 받은 경로 그대로 id를 셈하면 응답의 `worktree`가 None이 되고, 포트 기록이 목록에 없는 id로 남아
+    보이지도 지워지지도 않았다(2026-12 실측). 위임(delegation._prepare_worktree)은 부모 세션의
+    `--show-toplevel`을 넘기므로 부모가 연결된 워크트리에 있으면 같은 길을 탄다 — 여기서 함께 바로잡힌다.
+    메인이 bare 저장소면 `.git`이 없어 아래 검사에서 400이다(예전에 bare 경로를 직접 넘겼을 때와 같다)."""
+    rc, out, _ = _git(["worktree", "list", "--porcelain"], cwd=repo_path)
+    if rc != 0:
+        raise WorktreeError(400, {"error": tr("git 저장소가 아닙니다")})
+    blocks = parse_worktree_porcelain(out.decode("utf-8", errors="replace"))
+    if not blocks or not blocks[0].get("path"):
+        raise WorktreeError(400, {"error": tr("git 저장소가 아닙니다")})
+    try:
+        return fsguard.resolve_under_roots(blocks[0]["path"])
+    except fsguard.FsDenied as e:
+        raise WorktreeError(403, {"error": e.reason}) from e
+
+
+def _branch_sha(repo_path: Path, branch: str) -> str | None:
+    rc, out, _ = _git(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=repo_path)
+    return out.decode().strip() if rc == 0 and out.strip() else None
+
+
+def _delete_new_branch(repo_path: Path, branch: str, base_sha: str | None) -> None:
+    """이번 만들기가 새로 만든 브랜치만 지운다 — 끝이 아직 base 커밋일 때만(새 커밋이 있으면 남긴다).
+    `update-ref -d <ref> <old>`라 확인과 삭제 사이에 끝이 움직였으면 git이 거부한다."""
+    if not base_sha:
+        return
+    if _branch_sha(repo_path, branch) != base_sha:
+        return
+    _git(["update-ref", "-d", f"refs/heads/{branch}", base_sha], cwd=repo_path)
+
+
+def _rollback_add(repo_path: Path, dest: Path, branch: str, branch_existed: bool, base_sha: str | None) -> None:
+    """`git worktree add`가 실패·기한 초과로 끝났을 때 반쯤 만든 것을 되돌린다.
+
+    dest는 만들기 직전에 없음을 확인한 경로라 거기 생긴 것은 이번 시도가 만든 것이다. 체크아웃 도중 죽으면
+    git이 남긴 `locked`(initializing) 표시 때문에 `--force` 하나로는 안 지워져 두 번 준다. 브랜치는 이번에
+    새로 생긴 것(-b로 만들었고 전에는 없던 것)이면서 새 커밋이 없을 때만 지운다. 폴더를 직접 rmtree하지는
+    않는다 — git이 지우지 못한 것은 기록만 남긴다."""
+    _git(["worktree", "remove", "--force", "--force", str(dest)], cwd=repo_path)
+    # `remove -f -f`는 폴더가 없어진 등록·locked 등록도 지운다(실측). `prune`은 저장소 전체의 사라진 등록을 지우므로
+    # (잠깐 빠진 외장 디스크 위 워크트리까지) 우리 경로가 아직 등록돼 있을 때만 마지막 수단으로 부른다.
+    rc, out, _ = _git(["worktree", "list", "--porcelain"], cwd=repo_path)
+    if rc == 0 and any(b.get("path") == str(dest) for b in parse_worktree_porcelain(out.decode("utf-8", errors="replace"))):
+        _git(["worktree", "prune"], cwd=repo_path)
+    if not branch_existed:
+        _delete_new_branch(repo_path, branch, base_sha)
+    if dest.exists() or os.path.islink(dest):
+        logger.warning("worktree add 되돌리기 뒤에도 폴더가 남음")
+
+
 def create_worktree(body: dict) -> dict:
     (repo_raw, base, name, branch, ports_cfg,
      node_modules_mode, env_mode, agent_name) = _validate_create_body(body)
@@ -686,6 +746,9 @@ def create_worktree(body: dict) -> dict:
         repo_path = fsguard.resolve_under_roots(repo_raw)
     except fsguard.FsDenied as e:
         raise WorktreeError(403, {"error": e.reason}) from e
+    if not (repo_path / ".git").exists():
+        raise WorktreeError(400, {"error": tr("git 저장소가 아닙니다")})
+    repo_path = _main_repo(repo_path)
     if not (repo_path / ".git").exists():
         raise WorktreeError(400, {"error": tr("git 저장소가 아닙니다")})
 
@@ -702,10 +765,15 @@ def create_worktree(body: dict) -> dict:
     if _lockfile_mismatch(repo_path, base):
         warnings.append("lockfile_mismatch")
 
-    # 1) git worktree add — 실패하면 아무것도 안 만들어졌으니 롤백 불필요.
+    # 1) git worktree add — 기한을 넘기거나 훅이 실패하면 폴더·등록·브랜치가 반쯤 남을 수 있어 되돌린다.
+    branch_existed = _branch_sha(repo_path, branch) is not None
+    rc_b, out_b, _ = _git(["rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"], cwd=repo_path)
+    base_sha = out_b.decode().strip() if rc_b == 0 else None
     dest_resolved.parent.mkdir(parents=True, exist_ok=True)
-    rc, _, err = _git(["worktree", "add", "-b", branch, str(dest_resolved), base], cwd=repo_path, hooks=True)
+    rc, _, err = _git(["worktree", "add", "-b", branch, str(dest_resolved), base], cwd=repo_path,
+                      timeout=WORKTREE_ADD_TIMEOUT, hooks=True)
     if rc != 0:
+        _rollback_add(repo_path, dest_resolved, branch, branch_existed, base_sha)
         raise WorktreeError(400, {"error": tr("git worktree add 실패"), "detail": err.decode("utf-8", errors="replace")})
 
     created_node_modules: Path | None = None
@@ -738,7 +806,7 @@ def create_worktree(body: dict) -> dict:
                 (dest_resolved / ".env").write_text(text, encoding="utf-8")
         # env_mode == "none" → 아무 것도 하지 않는다.
 
-        # 4) 포트 대역 기록
+        # 4) 포트 대역 기록 — id는 목록(_discover_all)과 같은 규칙(메인 저장소 + 워크트리 경로)
         wt_id = hashlib.sha1(f"{repo_path}{dest_resolved}".encode()).hexdigest()[:12]
         if ports_enabled and isinstance(port_base, int):
             _update_ports_map(wt_id, port_base)
@@ -756,11 +824,11 @@ def create_worktree(body: dict) -> dict:
         except OSError:
             pass
         _git(["worktree", "remove", "--force", str(dest_resolved)], cwd=repo_path)
-        _git(["branch", "-D", branch], cwd=repo_path)
+        _delete_new_branch(repo_path, branch, base_sha)
         raise WorktreeError(500, {"error": tr("워크트리 생성 실패"), "detail": str(e)}) from e
 
     invalidate_cache()
-    entry = find_by_id(hashlib.sha1(f"{repo_path}{dest_resolved}".encode()).hexdigest()[:12], force=True)
+    entry = find_by_id(wt_id, force=True)
     resp: dict = {"ok": True, "worktree": entry, "warnings": warnings}
     if agent_name:
         resp["opened"] = opened
@@ -785,6 +853,17 @@ def open_worktree(wt_id: str) -> dict:
     return {"ok": True, "tmux_session": tmux_name, "created": True}
 
 
+def _own_node_modules_link(path: Path, repo: Path) -> Path | None:
+    """워크트리 최상위 `node_modules`가 만들기 때 FarShell이 건 링크면 그 경로, 아니면 None.
+    판정은 worktree_links(레일·세션 위치 변경 수와 같은 규칙) + git이 그 경로를 추적하지 않음."""
+    if not worktree_links.points_to_main_node_modules(path, repo):
+        return None
+    rc, out, _ = _git(["ls-files", "-z", "--", "node_modules"], cwd=path)
+    if rc != 0 or out.strip(b"\0"):
+        return None
+    return path / "node_modules"
+
+
 def delete_worktree(wt_id: str, *, force: bool = False, kill_sessions: bool = False) -> dict:
     wt = find_by_id(wt_id, force=True)
     if not wt:
@@ -794,18 +873,34 @@ def delete_worktree(wt_id: str, *, force: bool = False, kill_sessions: bool = Fa
 
     path = Path(wt["path"])
     repo = Path(wt["repo"])
+    own_link = _own_node_modules_link(path, repo)
 
     if not force:
-        rc, out, _ = _git(["status", "--porcelain"], cwd=path)
-        if rc == 0 and out.strip():
+        rc, out, _ = _git(["status", "--porcelain", "-z"], cwd=path)
+        entries = [e for e in out.split(b"\0") if e] if rc == 0 else []
+        if own_link is not None:
+            entries = [e for e in entries if e != b"?? node_modules"]
+        if entries:
             raise WorktreeError(409, {"error": tr("워크트리에 변경사항이 있습니다"), "dirty": True})
 
+    # FarShell이 만든 node_modules 링크는 떼고 지운다 — 남겨 두면 force 없는 `git worktree remove`가
+    # 추적 안 하는 파일로 보고 거부한다. 링크만 지우고 대상(메인 저장소의 node_modules)은 건드리지 않는다.
+    if own_link is not None:
+        try:
+            own_link.unlink()
+        except OSError:
+            own_link = None
     args = ["worktree", "remove"]
     if force:
         args.append("--force")
     args.append(str(path))
     rc, _, err = _git(args, cwd=repo, hooks=True)
     if rc != 0:
+        if own_link is not None and not os.path.lexists(own_link):
+            try:
+                os.symlink(repo / "node_modules", own_link)
+            except OSError:
+                pass
         raise WorktreeError(500, {"error": tr("git worktree remove 실패"), "detail": err.decode("utf-8", errors="replace")})
 
     if kill_sessions:
