@@ -5076,6 +5076,8 @@ window.__VT_I18N = {
   "전체 보기": "Show all",
   "지금 쓰고 있는 프로필": "Profile in use now",
   "차단됨": "Blocked",
+  "미검증": "Unverified",
+  "다른 에이전트가 보낸 메시지입니다. 보낸 쪽 세션은 서버가 확인하지 못한 자기 신고입니다": "Sent by another agent. The sending session is self-reported and was not verified by the server",
   "커밋 메시지 — 먼저 스테이지하세요": "Commit message — stage something first",
   "커밋으로": "Back to commit",
   "터널 노출 없음": "No tunnel exposed",

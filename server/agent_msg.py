@@ -25,7 +25,16 @@
   사람의 지시와 구분할 근거다. 권한 경계는 그대로다 — 받는 쪽의 승인 프롬프트는
   여전히 사람이 답한다.
 
-저장: `~/.vt/agent_messages.json` (0600 + flock, 최근 `MAX_KEEP`건).
+## 보낸 쪽 신원 표시(2026-12, 단계 1)
+`VT_AUTHZ_ENFORCE`에 `msg`가 없으면(기본) 보낸 세션은 본문의 pane 주장으로 정해진다 — 자기 신고다. 기록마다
+`senderVerified`를 남겨, 서버가 호출자를 확인한 경우(엔진 강제·소켓 peer pid·`X-Fsh-*` 검증이 주장과 일치)만 true다.
+받는 에이전트의 머리글과 사람이 보는 기록·큐에는 false일 때 「미검증」을 밝힌다. 기본 강제는 바꾸지 않는다.
+
+## 중복 제거(2026-12)
+다른 맥이 같은 `msg_id`를 다시 보내면(재시도) 처음 결과를 돌려주고 큐에 다시 넣지 않는다. 로컬 `send_message`의
+`request_id`도 같은 저장소를 쓴다. 보존: `SEEN_TTL`(24시간)·`SEEN_MAX`건.
+
+저장: `~/.vt/agent_messages.json` (0600 + flock, 최근 `MAX_KEEP`건), 중복 기록 `~/.vt/agent_messages_seen.json`(같은 락).
 """
 
 from __future__ import annotations
@@ -49,6 +58,12 @@ MAX_TEXT_LEN = 4000
 MAX_HOPS = 10
 RATE_PER_MIN = 20
 MAX_KEEP = 500
+SEEN_TTL = 24 * 3600   # 다른 맥 위임 outbox가 재시도를 포기하는 시간과 같다
+SEEN_MAX = 2000
+# 처리 중(`state: pending`) 예약이 이보다 오래되면 버려진 것으로 본다(서버가 처리 도중 죽음) — 영영 409 가 되지 않게.
+# 원격 전송 기한(15초)·큐 넣기보다 넉넉하다.
+PENDING_STALE = 120
+REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 
 STATUS_QUEUED = "queued"        # 받는 쪽 큐에 들어감(아직 입력 전)
 STATUS_DELIVERED = "delivered"  # 받는 에이전트의 pane에 입력됨
@@ -102,6 +117,118 @@ def _write_unlocked(items: list[dict]) -> None:
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(items[-MAX_KEEP:], f, indent=2, ensure_ascii=False)
     os.replace(str(tmp), str(p))
+
+
+# --- 중복 기록 -----------------------------------------------------------------------
+# 열쇠 → 처음 결과. `peer:<보낸 호스트>:<보낸 쪽 id>`(원격 수신), `req:<보낸 세션>:<request_id>`(로컬 송신 재시도).
+# 항목은 `ts`(처음 본 시각)를 갖고, 쓸 때마다 `SEEN_TTL`·`SEEN_MAX`로 줄인다. 호출부는 `_locked()` 안에서 부른다.
+
+
+def _seen_path() -> Path:
+    return vt_paths.state_dir() / "agent_messages_seen.json"
+
+
+def _seen_read_unlocked(now: float | None = None) -> dict:
+    p = _seen_path()
+    if not p.is_file():
+        return {}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        logger.warning(f"에이전트 메시지 중복 기록 읽기 실패({e}) — 빈 기록으로 시작")
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    now = time.time() if now is None else now
+    return {k: v for k, v in data.items()
+            if isinstance(v, dict) and now - float(v.get("ts") or 0) < SEEN_TTL}
+
+
+def _seen_write_unlocked(seen: dict) -> None:
+    if len(seen) > SEEN_MAX:
+        keep = sorted(seen.items(), key=lambda kv: float(kv[1].get("ts") or 0))[-SEEN_MAX:]
+        seen = dict(keep)
+    p = _seen_path()
+    tmp = p.with_name(p.name + ".tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(seen, f, ensure_ascii=False)
+    os.replace(str(tmp), str(p))
+
+
+def _live(entry: dict | None, now: float) -> dict | None:
+    if entry and entry.get("state") == "pending" and now - float(entry.get("pts") or entry.get("ts") or 0) > PENDING_STALE:
+        return None
+    return entry
+
+
+def seen_get(key: str) -> dict | None:
+    now = time.time()
+    with _locked():
+        return _live(_seen_read_unlocked(now).get(key), now)
+
+
+def seen_reserve(key: str, entry: dict) -> dict | None:
+    """열쇠가 없으면 `entry`를 적고 None, 이미 있으면 그 항목(아무것도 쓰지 않는다). 확인과 예약이 한 락 안이다.
+    버려진 처리 중 예약(`PENDING_STALE`)은 없는 것으로 보되, 원격 전송(`msgId`)이면 `state: failed` 로 돌려준다."""
+    now = time.time()
+    with _locked():
+        seen = _seen_read_unlocked(now)
+        old = seen.get(key)
+        cur = _live(old, now)
+        if cur is not None:
+            return cur
+        if old and old.get("msgId"):
+            # 버려진 원격 전송 예약 — 결과를 모르니 실패처럼 다룬다: 같은 msg_id 로 다시 보내게(상대의 중복 제거가 잡는다).
+            seen[key] = {**old, "state": "pending", "pts": now}
+            _seen_write_unlocked(seen)
+            return {**old, "state": "failed"}
+        seen[key] = {**entry, "ts": now, "pts": now}
+        _seen_write_unlocked(seen)
+        return None
+
+
+def seen_update(key: str, **fields) -> None:
+    with _locked():
+        seen = _seen_read_unlocked()
+        if key in seen:
+            seen[key].update(fields)
+            if fields.get("state") == "pending":
+                seen[key]["pts"] = time.time()
+            _seen_write_unlocked(seen)
+
+
+def seen_drop(key: str) -> None:
+    with _locked():
+        seen = _seen_read_unlocked()
+        if seen.pop(key, None) is not None:
+            _seen_write_unlocked(seen)
+
+
+def _peer_key(host: str, msg_id: str) -> str:
+    return f"peer:{host}:{msg_id}"
+
+
+def request_key(sender: str, request_id: str) -> str:
+    return f"req:{sender}:{request_id}"
+
+
+def _duplicate_of(from_host: str, msg_id: str) -> dict | None:
+    """같은 호스트가 이미 보낸 id면 처음 기록(없으면 중복 기록의 예약으로 만든 영수증). 아니면 None."""
+    if from_host == "local" or not msg_id or not ID_RE.match(msg_id):
+        return None
+    with _locked():
+        hit = _seen_read_unlocked().get(_peer_key(from_host, msg_id))
+        items = _read_unlocked()
+    local_id = hit.get("id") if hit else None
+    for x in reversed(items):
+        if x.get("dir") != "in" or (x.get("from") or {}).get("host") != from_host:
+            continue
+        if (local_id and x.get("id") == local_id) or x.get("originId", x.get("id")) == msg_id:
+            return x
+    if hit:
+        return {"id": hit.get("id"), "conv": hit.get("conv"), "hop": hit.get("hop", 0), "status": STATUS_QUEUED}
+    return None
 
 
 def list_messages(conv: str = "", limit: int = 50) -> list[dict]:
@@ -221,6 +348,14 @@ def _sender_label(frm: dict) -> str:
     return label or session
 
 
+_FAKE_HEAD_RE = re.compile(r"\[(\s*FarShell)", re.IGNORECASE)
+
+
+def _neutralize_body(body: str) -> str:
+    """본문 안의 `[FarShell …` 을 `(FarShell …` 로 — 둘째 머리글(예: 미검증 표시가 없는 가짜 머리글)을 흉내 내지 못하게."""
+    return _FAKE_HEAD_RE.sub(r"(\1", body)
+
+
 def envelope(msg: dict) -> str:
     """받는 에이전트의 pane에 실제로 입력되는 글. 한 줄 머리글 + 본문 + 안내.
 
@@ -234,8 +369,11 @@ def envelope(msg: dict) -> str:
     """
     frm = msg.get("from") or {}
     who = f"{frm.get('hostLabel') or frm.get('host') or '?'}/{_sender_label(frm)}"
+    if msg.get("senderVerified") is not True:
+        # 머리글은 서버가 만들고 본문보다 앞이다. 확인했을 때는 아무것도 붙이지 않는다 — 본문은 아래에서 머리글 흉내를 못 낸다.
+        who += "(미검증: 서버가 확인하지 못한 자기 신고)"
     to = f"{frm.get('host') or 'local'}/{frm.get('session') or ''}"
-    body = " ".join(str(msg.get("text", "")).split())
+    body = _neutralize_body(" ".join(str(msg.get("text", "")).split()))
     if msg.get("replyTo"):
         return (f"[FarShell 에이전트 답장 #{msg['id']} · {who}가 내 메시지 #{msg['replyTo']}에 답함 · "
                 f"사람이 아니라 다른 에이전트의 답장입니다] {body} "
@@ -252,8 +390,12 @@ def envelope(msg: dict) -> str:
 
 def receive(*, from_host: str, from_label: str, from_session: str, to_session: str,
             text: str, reply_to: str | None = None, claimed_hop: int = 0,
-            msg_id: str | None = None, conv: str | None = None, authz=None, from_alias: str = "") -> dict:
+            msg_id: str | None = None, conv: str | None = None, authz=None, from_alias: str = "",
+            sender_verified: bool = False) -> dict:
     """이 맥의 세션 앞으로 온 메시지를 기록하고 큐에 넣는다. 로컬 발신도 여기로 온다.
+
+    `sender_verified`: 서버가 보낸 세션을 확인했는가(모듈 머리말 「보낸 쪽 신원 표시」). 기록·큐 항목·머리글에 남는다.
+    다른 맥이 이미 보낸 `msg_id`를 다시 보내면 처음 기록에 `duplicate: True`를 붙여 돌려주고 큐에 넣지 않는다.
 
     `authz`: 엔진(`VT_AUTHZ_ENFORCE=msg`)이 이미 허용한 판정의 `msg_svc.Ticket`. 있으면 분당 한도를 엔진이 센다
     (카운터·오류 모양은 `check_rate` 와 같다). 없으면 옛 경로 그대로."""
@@ -262,6 +404,11 @@ def receive(*, from_host: str, from_label: str, from_session: str, to_session: s
     text = check_text(text)
     if not SESSION_RE.match(to_session or ""):
         raise MessageError("bad_target", f"받는 세션 이름이 올바르지 않습니다: {to_session!r}")
+    origin = msg_id if (from_host != "local" and msg_id and ID_RE.match(msg_id)) else ""
+    dup = _duplicate_of(from_host, origin) if origin else None
+    if dup is not None:
+        # 재시도 — 분당 한도·hop 을 다시 세지 않고, 큐에도 다시 넣지 않는다.
+        return {**dup, "duplicate": True}
     if authz is not None:
         from authz import msg_svc
         msg_svc.check_rate(authz, from_host)
@@ -269,9 +416,16 @@ def receive(*, from_host: str, from_label: str, from_session: str, to_session: s
         check_rate(from_host)
     my_conv, hop = resolve_conv(reply_to, claimed_hop)
     mid = msg_id if msg_id and ID_RE.match(msg_id) and not get(msg_id) else uuid.uuid4().hex[:12]
+    final_conv = my_conv or (conv if conv and ID_RE.match(conv) else mid)
+    if origin:
+        # 확인과 예약을 한 락 안에서 — 동시에 온 같은 메시지 두 건 중 하나만 큐에 들어간다.
+        prior = seen_reserve(_peer_key(from_host, origin), {"id": mid, "conv": final_conv, "hop": hop})
+        if prior is not None:
+            return {"id": prior.get("id"), "conv": prior.get("conv"), "hop": prior.get("hop", 0),
+                    "status": STATUS_QUEUED, "duplicate": True}
     msg = {
         "id": mid,
-        "conv": my_conv or (conv if conv and ID_RE.match(conv) else mid),
+        "conv": final_conv,
         "dir": "in",
         "from": {"host": from_host, "hostLabel": from_label[:40], "session": from_session[:64]},
         "to": {"host": "local", "session": to_session},
@@ -279,9 +433,12 @@ def receive(*, from_host: str, from_label: str, from_session: str, to_session: s
         "replyTo": reply_to or None,
         "hop": hop,
         "status": STATUS_QUEUED,
+        "senderVerified": bool(sender_verified),
         "created": time.time(),
     }
-    source = {"agentMsg": mid}
+    if origin:
+        msg["originId"] = origin
+    source = {"agentMsg": mid, "senderVerified": bool(sender_verified)}
     if authz is not None:
         # 엔진이 허용한 메시지는 입력 직전에 큐가 다시 판정한다(queue_runner) — 보낸 쪽의 신원 단서를 싣는다.
         from authz import msg_svc
@@ -295,6 +452,8 @@ def receive(*, from_host: str, from_label: str, from_session: str, to_session: s
             msg["from"]["alias"] = alias
     r = queue_store.add(envelope(msg), {"session": to_session}, source=source)
     if not r.get("ok"):
+        if origin:
+            seen_drop(_peer_key(from_host, origin))   # 들어가지 않았으니 재시도가 다시 넣을 수 있어야 한다
         raise MessageError(r.get("error", "queue_failed"),
                            f"받는 쪽 큐에 넣지 못했습니다: {r.get('reason', '')}", 503)
     msg["queueItem"] = r["item"]["id"]
@@ -304,7 +463,8 @@ def receive(*, from_host: str, from_label: str, from_session: str, to_session: s
 
 def record_outgoing(*, to_host: str, to_label: str, to_session: str, from_session: str,
                     text: str, reply_to: str | None, hop: int, conv: str,
-                    msg_id: str, status: str = STATUS_SENT, reason: str = "") -> dict:
+                    msg_id: str, status: str = STATUS_SENT, reason: str = "",
+                    sender_verified: bool = False) -> dict:
     msg = {
         "id": msg_id,
         "conv": conv or msg_id,
@@ -315,6 +475,7 @@ def record_outgoing(*, to_host: str, to_label: str, to_session: str, from_sessio
         "replyTo": reply_to or None,
         "hop": hop,
         "status": status,
+        "senderVerified": bool(sender_verified),
         "created": time.time(),
     }
     if reason:

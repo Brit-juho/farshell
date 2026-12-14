@@ -13,6 +13,13 @@
 `X-Fsh-*` 헤더 + 소켓 소유 프로세스 확인). 본문의 pane/tmux/cwd 는 무시하고, 확인되지 않으면
 403 `identity_unverified`, 관계 없는 세션 앞으로는 사람이 승인하기 전까지 202 보류다
 (`authz/msg_svc.py` 머리말). 꺼짐이면 위의 옛 동작 그대로다.
+
+보낸 쪽 확인 여부(`senderVerified`, 2026-12 단계 1): 켜짐이면 언제나 true. 꺼짐이면 보낸 세션은 그대로 본문 주장으로
+정하되, 소켓 peer pid 나 `X-Fsh-*` 헤더로 서버가 같은 세션을 확인했을 때만 true — 확인 실패는 전송을 막지 않고 표시만 바꾼다.
+
+`requestId`(선택): MCP 기한(20초) 뒤 같은 호출을 다시 해도 한 번만 보낸다. 같은 보낸 세션 + 같은 값이면 처음 응답을
+`duplicate: true` 로 돌려주고, 처리 중이면 409 `request_in_progress`. 다른 맥으로 보내다 실패했으면 같은 msg_id 로 다시
+보낸다(상대가 받았는데 응답만 잃었으면 상대의 중복 제거가 잡는다).
 """
 
 from __future__ import annotations
@@ -134,6 +141,29 @@ async def _announce_request(rec: dict, names: dict) -> None:
         logger.debug(f"메시지 요청 알림 실패: {e}")
 
 
+def _has_identity_hint(request: Request) -> bool:
+    return request.scope.get("fsh_sock") is True or bool(request.headers.get("x-fsh-pane"))
+
+
+async def _opportunistic_verify(request: Request, claimed_session: str) -> bool:
+    """강제 꺼짐(기본)에서 보낸 세션이 **주장과 같다고** 서버가 확인되면 True. 무엇이든 실패하면 False(전송은 막지 않는다)."""
+    if not claimed_session or not _has_identity_hint(request):
+        return False
+    try:
+        rows = await asyncio.to_thread(share_identity.list_pane_rows)
+        if not rows:
+            return False
+        s = await asyncio.to_thread(_verify_sender_sync, request, rows)
+    except Exception as e:  # noqa: BLE001 — 표시용 판정이다. 실패는 「미검증」일 뿐
+        logger.debug(f"메시지 보낸 쪽 확인 실패(미검증으로 표시): {type(e).__name__}")
+        return False
+    return s.name == claimed_session
+
+
+def _request_in_progress() -> JSONResponse:
+    return _err("request_in_progress", "같은 request_id 요청을 아직 처리 중입니다 — 잠시 뒤 같은 호출을 다시 하세요", 409)
+
+
 @router.post("/api/agent/message")
 async def send_message(request: Request):
     try:
@@ -146,6 +176,9 @@ async def send_message(request: Request):
     except agent_msg.MessageError as e:
         return _err(e.code, e.reason, e.status)
     reply_to = str(body.get("replyTo") or "") or None
+    request_id = str(body.get("requestId") or "")
+    if request_id and not agent_msg.REQUEST_ID_RE.match(request_id):
+        return _err("bad_request_id", "request_id 는 영문·숫자·-_ 8~64자여야 합니다", 400)
     enforced = msg_svc.enforced()
     sender: Optional[_Sender] = None
     rows = None
@@ -181,6 +214,16 @@ async def send_message(request: Request):
         from_session, _how = await asyncio.to_thread(
             pane_resolve.resolve, body.get("pane"), body.get("tmux"), body.get("cwd"))
         from_session = from_session or ""
+    verified = True if enforced else await _opportunistic_verify(request, from_session)
+
+    req_key = ""
+    if request_id:
+        req_key = agent_msg.request_key(sender.key if sender is not None else (from_session or "-"), request_id)
+        prior = await asyncio.to_thread(agent_msg.seen_get, req_key)
+        if prior and prior.get("state") == "done":
+            return {**(prior.get("result") or {}), "duplicate": True}
+        if prior and prior.get("state") == "pending":
+            return _request_in_progress()
 
     if is_local:
         if not enforced:
@@ -194,12 +237,20 @@ async def send_message(request: Request):
             if isinstance(denied, JSONResponse):
                 return denied
             ticket = denied
+        if req_key:
+            prior = await asyncio.to_thread(agent_msg.seen_reserve, req_key, {"state": "pending"})
+            if prior is not None:
+                if prior.get("state") == "done":
+                    return {**(prior.get("result") or {}), "duplicate": True}
+                return _request_in_progress()
         try:
             msg = await asyncio.to_thread(
                 agent_msg.receive, from_host="local", from_label=me["label"],
                 from_session=from_session, to_session=to_session, text=text,
-                reply_to=reply_to, authz=ticket)
+                reply_to=reply_to, authz=ticket, sender_verified=verified)
         except agent_msg.MessageError as e:
+            if req_key:
+                await asyncio.to_thread(agent_msg.seen_drop, req_key)   # 들어가지 않았다 — 다시 부르면 다시 시도
             if enforced:
                 await asyncio.to_thread(
                     msg_svc.audit_op, "send", "rate_limited" if e.code == "rate_limited" else "denied",
@@ -212,8 +263,12 @@ async def send_message(request: Request):
                 resource=f"msg:local/{_key_of(rows, to_session)}", reason=ticket.ctx.get("via"),
                 detail={"id": msg["id"], "hop": msg["hop"]}, **msg_svc.text_meta(text))
         immediate = agent_msg.maybe_drain(to_session)
-        return {"ok": True, "id": msg["id"], "conv": msg["conv"], "hop": msg["hop"],
-                "to": f"local/{to_session}", "status": msg["status"], "immediate": immediate}
+        resp = {"ok": True, "id": msg["id"], "conv": msg["conv"], "hop": msg["hop"],
+                "to": f"local/{to_session}", "status": msg["status"], "immediate": immediate,
+                "senderVerified": verified}
+        if req_key:
+            await asyncio.to_thread(agent_msg.seen_update, req_key, state="done", result=resp)
+        return resp
 
     if peer is None:
         peer = await asyncio.to_thread(_find_peer, host)
@@ -224,11 +279,23 @@ async def send_message(request: Request):
     except agent_msg.MessageError as e:
         return _err(e.code, e.reason, e.status)
     msg_id = uuid.uuid4().hex[:12]
+    if req_key:
+        prior = await asyncio.to_thread(agent_msg.seen_reserve, req_key, {"state": "pending", "msgId": msg_id})
+        if prior is not None:
+            if prior.get("state") == "done":
+                return {**(prior.get("result") or {}), "duplicate": True}
+            if prior.get("state") == "pending":
+                return _request_in_progress()
+            # 지난번 전송이 실패했다 — 같은 msg_id 로 다시 보낸다(상대가 받았다면 상대가 중복으로 잡는다).
+            msg_id = str(prior.get("msgId") or msg_id)
+            await asyncio.to_thread(agent_msg.seen_update, req_key, state="pending", msgId=msg_id)
     from session_alias import alias_of
     payload = {"id": msg_id, "conv": conv, "hop": hop, "from": from_session,
                # 받는 맥이 머리 줄에 보일 이 세션의 별칭(표시용). 답장 주소는 `from`(ID) 그대로다.
                "fromAlias": (await asyncio.to_thread(alias_of, from_session))[:64],
-               "to": to_session, "text": text, "replyTo": reply_to}
+               "to": to_session, "text": text, "replyTo": reply_to,
+               # 이 맥이 보낸 세션을 확인했는가 — 받는 맥이 머리글·기록에 「미검증」을 밝힌다(옛 맥은 무시).
+               "senderVerified": verified}
     try:
         result = await asyncio.to_thread(
             peer_client.send_bytes_sync, peer, "/api/peer/agent/message",
@@ -238,7 +305,9 @@ async def send_message(request: Request):
             agent_msg.record_outgoing, to_host=peer["id"], to_label=peer["label"],
             to_session=to_session, from_session=from_session, text=text,
             reply_to=reply_to, hop=hop, conv=conv, msg_id=msg_id,
-            status=agent_msg.STATUS_FAILED, reason=e.reason)
+            status=agent_msg.STATUS_FAILED, reason=e.reason, sender_verified=verified)
+        if req_key:
+            await asyncio.to_thread(agent_msg.seen_update, req_key, state="failed")
         status = e.status if 400 <= e.status < 600 else 502
         if e.status == 404 and "세션" not in e.reason:
             return _err("peer_outdated",
@@ -248,16 +317,19 @@ async def send_message(request: Request):
         agent_msg.record_outgoing, to_host=peer["id"], to_label=peer["label"],
         to_session=to_session, from_session=from_session, text=text,
         reply_to=reply_to, hop=int(result.get("hop", hop)),
-        conv=str(result.get("conv") or conv), msg_id=msg_id)
+        conv=str(result.get("conv") or conv), msg_id=msg_id, sender_verified=verified)
     if enforced:
         # 보내는 호스트의 허용은 받는 호스트의 사람이 정한다 — 여기서는 나간 사실만 남긴다.
         await asyncio.to_thread(
             msg_svc.audit_op, "send", "forwarded", principal=f"agent:local/{sender.key}",
             resource=f"msg:{peer['id']}/{to_session}", decision="allow", **msg_svc.text_meta(text))
-    return {"ok": True, "id": msg_id, "conv": result.get("conv") or conv or msg_id,
+    resp = {"ok": True, "id": msg_id, "conv": result.get("conv") or conv or msg_id,
             "hop": result.get("hop", hop), "to": f"{peer['id']}/{to_session}",
             "status": result.get("status", agent_msg.STATUS_QUEUED),
-            "immediate": bool(result.get("immediate"))}
+            "immediate": bool(result.get("immediate")), "senderVerified": verified}
+    if req_key:
+        await asyncio.to_thread(agent_msg.seen_update, req_key, state="done", result=resp)
+    return resp
 
 
 def _key_of(rows, session_name: str) -> str:

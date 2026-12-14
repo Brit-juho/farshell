@@ -272,7 +272,7 @@ def test_agent_message_flag_off_has_no_clue_and_no_recheck(tm, monkeypatch):
     monkeypatch.delenv("VT_AUTHZ_ENFORCE", raising=False)
     agent_msg.receive(from_host="local", from_label="me", from_session="a", to_session="b", text="hi")
     item = only_item("b")
-    assert set(item["source"]) == {"agentMsg"}
+    assert set(item["source"]) == {"agentMsg", "senderVerified"}     # 재평가 단서(`authz`) 없음 — 미검증 표시만
     assert queue_runner._recheck_for(item) is None
 
 
