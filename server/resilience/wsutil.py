@@ -3,7 +3,8 @@
 예전 패턴(`for ws in clients: await ws.send_json(msg)`)은 순서대로 보내서, 응답 없는 클라이언트 하나
 (끊긴 채 정리되지 않은 폰 브라우저 등)의 송신 버퍼가 차면 그 뒤 클라이언트와 그 루프 본문이 전부
 기다렸다. 여기서는 동시에 보내고, `SEND_TIMEOUT` 안에 못 보낸 클라이언트는 닫고 목록에서 뺀다.
-클라이언트는 기존 재연결 경로로 다시 붙는다. (PTY 출력은 이미 연결별 큐 + 오래된 것 버리기로 안전하다.)
+클라이언트는 기존 재연결 경로로 다시 붙는다. (PTY 출력은 routes/pty.py가 연결별 큐 + 송신 기한 + 뒤처진 연결만
+끊기로 따로 다룬다.)
 """
 from __future__ import annotations
 
@@ -33,6 +34,15 @@ async def _send_one(ws, msg, timeout: float) -> bool:
         return False
     except Exception:  # noqa: BLE001 — 끊긴 소켓
         return False
+
+
+async def close_quietly(ws, code: int = 1000, reason: str = "", timeout: float = SEND_TIMEOUT) -> None:
+    """기한 있는 close. 송신이 막힌 소켓에서는 close 프레임도 송신 가능 대기에서 막히므로 기다리지 않고 넘어간다
+    (그런 소켓은 핸들러가 끝나며 서버가 전송 계층을 닫는다)."""
+    try:
+        await asyncio.wait_for(ws.close(code=code, reason=reason), timeout)
+    except Exception:  # noqa: BLE001 — 이미 끊겼거나 막혔다
+        pass
 
 
 async def broadcast(clients: set, msg, timeout: float = SEND_TIMEOUT) -> int:

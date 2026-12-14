@@ -16,6 +16,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- Terminal: one slow or half-open connection no longer freezes live output for other connections to the same terminal (e.g. a phone's stale socket after returning to the foreground). Only that connection is closed and reconnects with the replay; terminal sends, pings and closes now have deadlines.
 - Server watchdog launchd agent: run at normal priority instead of `Background` (a restarted server inherited the low priority and answered slowly), pass a fixed Homebrew-aware `PATH` so `fsh restart` finds `cloudflared`, and use the on-disk spelling of the script path. Re-run `fsh watchdog agent install` to refresh an existing agent.
 
 ---

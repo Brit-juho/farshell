@@ -43,6 +43,13 @@ WS_HEARTBEAT_INTERVAL = float(os.environ.get("VT_WS_HEARTBEAT_INTERVAL", "15.0")
 WS_HEARTBEAT_TIMEOUT = float(os.environ.get("VT_WS_HEARTBEAT_TIMEOUT", "45.0"))
 WS_QUEUE_HIGH = 200
 WS_QUEUE_LOW = 50
+# 혼자이거나 모두 느린(=OS 역압이 걸린) 연결의 데이터·ping 송신 기한. uvicorn의 send는 전송 버퍼가
+# low-water로 빠질 때까지 기다리고 배치 프레임은 최대 512KB라, 느린 폰 회선에서는 정상이어도 몇 초를
+# 기다린다 — 여기에 2초를 걸면 끊김→재생→끊김이 반복된다. 이 값은 「영원히 막힘」만 막는다(하트비트
+# 간격과 같고 브라우저 워치독 45초보다 짧다). 남들 사이에서 뒤처진 연결은 wsutil.SEND_TIMEOUT(2초).
+WS_SEND_STALL_TIMEOUT = 15.0
+# 서버가 이 연결만 끊을 때의 코드. 4001/4004/4005가 아니므로 브라우저는 일반 재연결 + 재생본으로 다시 그린다.
+WS_CLOSE_LAGGING = 4000
 
 _screen_cleanup_tasks: dict[str, asyncio.Task] = {}
 SCREEN_DISCONNECT_GRACE = 5.0
@@ -410,7 +417,7 @@ async def ws_terminal(ws: WebSocket, session_id: str):
     if info and info.screen_id:
         supplied_screen = ws.query_params.get("screen")
         if supplied_screen != info.screen_id:
-            await ws.close(code=4001, reason="Screen mismatch")
+            await wsutil.close_quietly(ws, 4001, "Screen mismatch")
             return
 
     pending_cleanup = _screen_cleanup_tasks.pop(session_id, None)
@@ -424,16 +431,16 @@ async def ws_terminal(ws: WebSocket, session_id: str):
                 await revive_tmux_attach(info)
 
     if session_id not in pty_mgr.sessions:
-        await ws.close(code=4004, reason="Session not found")
+        await wsutil.close_quietly(ws, 4004, "Session not found")
         return
 
     # 연결 한도 검사
     if _deps.ws_total_count >= WS_MAX_TOTAL:
-        await ws.close(code=1013, reason="Max total connections")
+        await wsutil.close_quietly(ws, 1013, "Max total connections")
         return
     per_session = _deps.ws_count_per_session.get(session_id, 0)
     if per_session >= WS_MAX_PER_SESSION:
-        await ws.close(code=1013, reason="Max per-session connections")
+        await wsutil.close_quietly(ws, 1013, "Max per-session connections")
         return
 
     # A2: 한도 검사 통과 직후 카운터를 즉시 증가시킨다. 예전엔(A1) 증가를 E2E 협상
@@ -449,9 +456,16 @@ async def ws_terminal(ws: WebSocket, session_id: str):
     last_pong = loop.time()
     send_queue: asyncio.Queue = asyncio.Queue(maxsize=WS_QUEUE_HIGH * 2)
     pty_paused = False
+    render_paused = False
     ws_id = id(ws)
     send_task: Optional[asyncio.Task] = None
     hb_task: Optional[asyncio.Task] = None
+    recv_task: Optional[asyncio.Task] = None
+    drop_wait: Optional[asyncio.Task] = None
+    # 이 연결만 끊기로 했다(뒤처짐·송신 기한·하트비트). 막힌 소켓은 receive()도 안 돌아오므로 수신 루프를
+    # 따로 돌리고, 이 이벤트가 서면 그 태스크를 취소해 finally 정리를 반드시 돌린다.
+    drop_event = asyncio.Event()
+    drop_close: tuple[int, str] = (WS_CLOSE_LAGGING, "")
     on_data = None  # subscribe() 여부의 표식 겸 finally에서 쓸 콜백 레퍼런스
     # 실사용 중 발견 — 세션 쿠키가 24시간 뒤 만료돼도 이미 열린 WS는 계속
     # 살아있었다(auth.py의 `_ws_session_watchdog` 설명 참고). 핸드셰이크 인증에
@@ -468,11 +482,8 @@ async def ws_terminal(ws: WebSocket, session_id: str):
             info = session_store.get(session_id)
             still_exists = bool(info and info.tmux_name
                                 and await tmux_runner.has_session_async(info.tmux_name))
-            try:
-                await ws.close(code=4005 if still_exists else 4004,
-                               reason="Screen detached" if still_exists else "Session destroyed")
-            except Exception:
-                pass
+            await wsutil.close_quietly(ws, 4005 if still_exists else 4004,
+                                       "Screen detached" if still_exists else "Session destroyed")
             return
 
     pty_exit_watch = asyncio.create_task(_watch_pty_exit())
@@ -487,14 +498,18 @@ async def ws_terminal(ws: WebSocket, session_id: str):
         if e2e_requested and crypto_channel.is_available():
             server_kp = crypto_channel.new_server_keypair()
             if server_kp is None:
-                await ws.close(code=4500, reason="E2E unavailable")
+                await wsutil.close_quietly(ws, 4500, "E2E unavailable")
                 return
-            await ws.send_text(json.dumps({
-                "type": "e2e-hello",
-                "pub": server_kp.public_b64,
-                "identity_pub": server_kp.identity_pub_b64,
-                "sig": server_kp.sig_b64,
-            }))
+            try:
+                await asyncio.wait_for(ws.send_text(json.dumps({
+                    "type": "e2e-hello",
+                    "pub": server_kp.public_b64,
+                    "identity_pub": server_kp.identity_pub_b64,
+                    "sig": server_kp.sig_b64,
+                })), wsutil.SEND_TIMEOUT)
+            except asyncio.TimeoutError:
+                await wsutil.close_quietly(ws, 4400, "E2E handshake failed")
+                return
             try:
                 first = await asyncio.wait_for(ws.receive_text(), timeout=10.0)
                 handshake = json.loads(first)
@@ -502,37 +517,54 @@ async def ws_terminal(ws: WebSocket, session_id: str):
                     channel = crypto_channel.Channel.derive(server_kp.private, handshake["pub"])
                     logger.info(f"[E2E] 핸드셰이크 성공 sid={session_id}")
                 else:
-                    await ws.close(code=4400, reason="E2E handshake invalid")
+                    await wsutil.close_quietly(ws, 4400, "E2E handshake invalid")
                     return
             except (asyncio.TimeoutError, Exception) as e:
                 logger.warning(f"[E2E] 핸드셰이크 실패: {e}")
-                await ws.close(code=4400, reason="E2E handshake failed")
+                await wsutil.close_quietly(ws, 4400, "E2E handshake failed")
                 return
+
+        def _drop(code: int, reason: str) -> None:
+            nonlocal drop_close
+            if drop_event.is_set():
+                return
+            drop_close = (code, reason)
+            drop_event.set()
+            logger.info(f"[ws] 이 연결만 끊음 sid={session_id}: {reason}")
+
+        def _lagging() -> bool:
+            # pause를 요청했는데 세션 reader는 돌고 있다 = 다른 구독자는 받고 있고 이 연결만 뒤처졌다.
+            return (pty_paused or render_paused) and not pty_mgr.is_paused(session_id)
+
+        def _send_deadline() -> float:
+            return wsutil.SEND_TIMEOUT if _lagging() else WS_SEND_STALL_TIMEOUT
 
         def _on_data(data: bytes):
             nonlocal pty_paused
             # 출력 감시·자동 응답·프롬프트 감지는 여기(연결마다)가 아니라 세션당 한 번 돈다
             # (deps._observe_pty_output, PTYManager.output_observers).
+            if drop_event.is_set():
+                return
             out = channel.encrypt_simple(data) if channel else data
             try:
                 send_queue.put_nowait(out)
             except asyncio.QueueFull:
-                try:
-                    send_queue.get_nowait()
-                    send_queue.put_nowait(out)
-                except (asyncio.QueueEmpty, asyncio.QueueFull):
-                    pass
+                # 큐가 찼다는 건 이 연결의 pause가 reader를 못 세웠다는 뜻이다(다른 구독자가 받고 있다).
+                # 예전엔 오래된 프레임을 버렸는데, 중간이 빠진 스트림은 화면을 깨뜨린다. 더 넣지 않고
+                # 이 연결만 끊는다 — 브라우저가 다시 붙어 재생본으로 화면을 새로 그린다.
+                _drop(WS_CLOSE_LAGGING, "lagging")
+                return
             qs = send_queue.qsize()
             if qs > WS_QUEUE_HIGH and not pty_paused:
                 pty_paused = True
-                pty_mgr.pause_read(session_id, ws_id)
+                pty_mgr.pause_read(session_id, ws_id, owner=ws_id)
 
         async def _send_worker():
             nonlocal pty_paused
             while True:
                 try:
                     data = await send_queue.get()
-                    await ws.send_bytes(data)
+                    await asyncio.wait_for(ws.send_bytes(data), _send_deadline())
                     # 큐를 비우는 주체가 재개도 책임진다. PTY reader가 pause된 뒤엔
                     # _on_data가 더 호출되지 않으므로 그 경로에서는 LOW 도달을
                     # 관찰할 수 없다.
@@ -541,32 +573,34 @@ async def ws_terminal(ws: WebSocket, session_id: str):
                         pty_paused,
                         lambda: pty_mgr.resume_read(session_id, ws_id),
                     )
+                except asyncio.TimeoutError:
+                    # 송신 가능 대기에서 기한을 넘겼다(취소돼도 프레임은 반쯤 쓰이지 않는다 — uvicorn은
+                    # 대기 뒤에 한 번에 쓴다). 반쯤 열린 소켓이 PTY를 붙잡지 않게 이 연결을 끝낸다.
+                    _drop(WS_CLOSE_LAGGING, "send timeout")
+                    return
                 except (WebSocketDisconnect, RuntimeError):
-                    break
+                    return
                 except Exception as e:
                     logger.debug(f"[ws] send error: {e}")
-                    break
+                    return
 
         async def _heartbeat_loop():
             while True:
+                await asyncio.sleep(WS_HEARTBEAT_INTERVAL)
+                if loop.time() - last_pong > WS_HEARTBEAT_TIMEOUT:
+                    logger.info(f"[ws] heartbeat timeout sid={session_id}")
+                    _drop(1001, "heartbeat timeout")
+                    return
                 try:
-                    await asyncio.sleep(WS_HEARTBEAT_INTERVAL)
-                    if loop.time() - last_pong > WS_HEARTBEAT_TIMEOUT:
-                        logger.info(f"[ws] heartbeat timeout sid={session_id}")
-                        try:
-                            await ws.close(code=1001, reason="heartbeat timeout")
-                        except Exception:
-                            pass
-                        return
-                    try:
-                        await ws.send_text(json.dumps({"type": "ping"}))
-                    except Exception:
-                        return
-                except asyncio.CancelledError:
+                    await asyncio.wait_for(ws.send_text(json.dumps({"type": "ping"})), _send_deadline())
+                except asyncio.TimeoutError:
+                    _drop(WS_CLOSE_LAGGING, "send timeout")
+                    return
+                except Exception:
                     return
 
         # C3: scrollback을 live 데이터와 같은 send_queue로 흘려보낸다. 예전엔 subscribe로
-        # live 데이터가 큐에 쌓이는 동안 scrollback을 _safe_send로 직접 보내 두 전송 경로가
+        # live 데이터가 큐에 쌓이는 동안 scrollback을 직접 보내 두 전송 경로가
         # 경쟁했다(재접속 tail 중복/역전). scrollback을 먼저 큐에 넣고 subscribe하면 단일
         # FIFO 경로로 순서가 보장된다.
         # S1: 재생본은 바이트로 합쳐 64KB 프레임 몇 개로 보낸다(get_replay_frames, 최대 4개).
@@ -588,97 +622,110 @@ async def ws_terminal(ws: WebSocket, session_id: str):
             except asyncio.QueueFull:
                 break
         on_data = _on_data
-        pty_mgr.subscribe(session_id, on_data)
+        pty_mgr.subscribe(session_id, on_data, owner=ws_id)
 
         hb_task = asyncio.create_task(_heartbeat_loop())
         prober = wsutil.Prober()
 
-        while True:
-            msg = await ws.receive()
-            if msg["type"] == "websocket.receive":
-                if "text" in msg:
-                    data = json.loads(msg["text"])
-                    msg_type = data.get("type")
-                    if msg_type == "resize":
-                        try:
-                            pty_mgr.resize(session_id, data["cols"], data["rows"])
-                        except ValueError:
-                            # 세션이 이미 kill/destroy된 뒤 도착한 지연 메시지 — 클라이언트가
-                            # 이미 아는 상황(4004)으로 정리해서 재연결 스톰 대신 깔끔히 중단시킨다.
-                            await ws.close(code=4004, reason="Session destroyed")
-                            return
-                    elif msg_type == "pong":
-                        last_pong = loop.time()
-                    elif msg_type == "probe":
-                        # 화면 복귀 뒤 생존 확인(resilience/wsutil.py). 살아 있다는 증거라 last_pong도 갱신한다.
-                        last_pong = loop.time()
-                        await wsutil.send_probe_ack(ws, prober.ack_for(data))
-                    elif msg_type == "render_pause":
-                        # R2: WS 송신 큐(_on_data)만으로는 "네트워크로는 다 나갔는데
-                        # 클라이언트 xterm.js 렌더링이 못 따라가는" 상황을 못 잡는다.
-                        # 클라이언트가 xterm write() 완료 콜백 기준으로 직접 신호를
-                        # 보낸다 — pause_read는 requester별 카운트라 _on_data의
-                        # 큐 기반 pause와 독립적으로 겹쳐도 안전하다(둘 다 resume해야
-                        # 재개).
-                        pty_mgr.pause_read(session_id, f"{ws_id}-render")
-                    elif msg_type == "render_resume":
-                        pty_mgr.resume_read(session_id, f"{ws_id}-render")
-                    elif msg_type == "paste":
-                        # N24(2.1.5 2/n) — 붙여넣기 전용 경로. 클라이언트는
-                        # 원문만 보내고 마커·개행·제어문자 처리는 서버가
-                        # 한다(input_mode.py의 판정을 따른다). tmux 세션은
-                        # N25(3/n)가 tmux 자신에게 위임한다.
-                        text = data.get("text")
-                        if isinstance(text, str) and text:
-                            on_terminal_input(session_id, text)
-                            info = session_store.get(session_id)
+        async def _receive_loop():
+            nonlocal last_pong, render_paused
+            while True:
+                msg = await ws.receive()
+                if msg["type"] == "websocket.receive":
+                    if "text" in msg:
+                        data = json.loads(msg["text"])
+                        msg_type = data.get("type")
+                        if msg_type == "resize":
                             try:
-                                pty_mgr.paste(session_id, text, is_tmux=bool(info and info.tmux_name),
-                                              tmux_name=info.tmux_name if info else None)
+                                pty_mgr.resize(session_id, data["cols"], data["rows"])
                             except ValueError:
-                                await ws.close(code=4004, reason="Session destroyed")
+                                # 세션이 이미 kill/destroy된 뒤 도착한 지연 메시지 — 클라이언트가
+                                # 이미 아는 상황(4004)으로 정리해서 재연결 스톰 대신 깔끔히 중단시킨다.
+                                await wsutil.close_quietly(ws, 4004, "Session destroyed")
                                 return
-                            except paste_prepare.LineTooLong as e:
-                                # N26 — 정규 모드 한 줄 한계 초과. 이미 안
-                                # 보냈다(pty_manager가 write 전에 거절) —
-                                # 알리기만 한다.
+                        elif msg_type == "pong":
+                            last_pong = loop.time()
+                        elif msg_type == "probe":
+                            # 화면 복귀 뒤 생존 확인(resilience/wsutil.py). 살아 있다는 증거라 last_pong도 갱신한다.
+                            last_pong = loop.time()
+                            await wsutil.send_probe_ack(ws, prober.ack_for(data))
+                        elif msg_type == "render_pause":
+                            # R2: WS 송신 큐(_on_data)만으로는 "네트워크로는 다 나갔는데
+                            # 클라이언트 xterm.js 렌더링이 못 따라가는" 상황을 못 잡는다.
+                            # 클라이언트가 xterm write() 완료 콜백 기준으로 직접 신호를
+                            # 보낸다 — pause_read는 requester별 카운트라 _on_data의
+                            # 큐 기반 pause와 독립적으로 겹쳐도 안전하다(둘 다 resume해야
+                            # 재개).
+                            render_paused = True
+                            pty_mgr.pause_read(session_id, f"{ws_id}-render", owner=ws_id)
+                        elif msg_type == "render_resume":
+                            render_paused = False
+                            pty_mgr.resume_read(session_id, f"{ws_id}-render")
+                        elif msg_type == "paste":
+                            # N24(2.1.5 2/n) — 붙여넣기 전용 경로. 클라이언트는
+                            # 원문만 보내고 마커·개행·제어문자 처리는 서버가
+                            # 한다(input_mode.py의 판정을 따른다). tmux 세션은
+                            # N25(3/n)가 tmux 자신에게 위임한다.
+                            text = data.get("text")
+                            if isinstance(text, str) and text:
+                                on_terminal_input(session_id, text)
+                                info = session_store.get(session_id)
                                 try:
-                                    await ws.send_json({
-                                        "type": "paste_line_too_long",
-                                        "max_line": e.max_line,
-                                        "reason": str(e),
-                                    })
-                                except Exception:
-                                    pass
-                            except RuntimeError as e:
-                                # tmux paste-buffer 실패(죽은 pane 등) — 조용히
-                                # 삼키지 않는다. 세션 자체는 살아있으니 WS는
-                                # 안 끊고 클라이언트에 알리기만 한다.
-                                try:
-                                    await ws.send_json({"type": "paste_failed", "reason": str(e)})
-                                except Exception:
-                                    pass
-                elif "bytes" in msg:
-                    payload = msg["bytes"]
-                    if channel:
+                                    pty_mgr.paste(session_id, text, is_tmux=bool(info and info.tmux_name),
+                                                  tmux_name=info.tmux_name if info else None)
+                                except ValueError:
+                                    await wsutil.close_quietly(ws, 4004, "Session destroyed")
+                                    return
+                                except paste_prepare.LineTooLong as e:
+                                    # N26 — 정규 모드 한 줄 한계 초과. 이미 안
+                                    # 보냈다(pty_manager가 write 전에 거절) —
+                                    # 알리기만 한다.
+                                    try:
+                                        await asyncio.wait_for(ws.send_json({
+                                            "type": "paste_line_too_long",
+                                            "max_line": e.max_line,
+                                            "reason": str(e),
+                                        }), wsutil.SEND_TIMEOUT)
+                                    except Exception:
+                                        pass
+                                except RuntimeError as e:
+                                    # tmux paste-buffer 실패(죽은 pane 등) — 조용히
+                                    # 삼키지 않는다. 세션 자체는 살아있으니 WS는
+                                    # 안 끊고 클라이언트에 알리기만 한다.
+                                    try:
+                                        await asyncio.wait_for(ws.send_json({"type": "paste_failed", "reason": str(e)}), wsutil.SEND_TIMEOUT)
+                                    except Exception:
+                                        pass
+                    elif "bytes" in msg:
+                        payload = msg["bytes"]
+                        if channel:
+                            try:
+                                payload = channel.decrypt(payload)
+                            except Exception as e:
+                                logger.warning(f"[E2E] 복호화 실패: {e}")
+                                continue
                         try:
-                            payload = channel.decrypt(payload)
-                        except Exception as e:
-                            logger.warning(f"[E2E] 복호화 실패: {e}")
-                            continue
-                    try:
-                        # A3 해제 판정: 사용자가 이 pane에 직접 입력했다면 승인
-                        # 대기는 끝났다(사람이 실제로 답한 가장 확실한 신호).
-                        on_terminal_input(session_id, payload)
-                        pty_mgr.write(session_id, payload)
-                    except ValueError:
-                        # kill 버튼으로 세션이 방금 destroy된 것과 클라이언트의 마지막 입력이
-                        # 경쟁하면 여기서 터진다 — 예전엔 이게 잡히지 않아 전체 핸들러가
-                        # traceback과 함께 죽고 "서버 연결 끊김"으로 보였다.
-                        await ws.close(code=4004, reason="Session destroyed")
-                        return
-            elif msg["type"] == "websocket.disconnect":
-                break
+                            # A3 해제 판정: 사용자가 이 pane에 직접 입력했다면 승인
+                            # 대기는 끝났다(사람이 실제로 답한 가장 확실한 신호).
+                            on_terminal_input(session_id, payload)
+                            pty_mgr.write(session_id, payload)
+                        except ValueError:
+                            # kill 버튼으로 세션이 방금 destroy된 것과 클라이언트의 마지막 입력이
+                            # 경쟁하면 여기서 터진다 — 예전엔 이게 잡히지 않아 전체 핸들러가
+                            # traceback과 함께 죽고 "서버 연결 끊김"으로 보였다.
+                            await wsutil.close_quietly(ws, 4004, "Session destroyed")
+                            return
+                elif msg["type"] == "websocket.disconnect":
+                    break
+
+        recv_task = asyncio.create_task(_receive_loop())
+        drop_wait = asyncio.create_task(drop_event.wait())
+        await asyncio.wait({recv_task, drop_wait}, return_when=asyncio.FIRST_COMPLETED)
+        if recv_task.done():
+            recv_task.result()   # WebSocketDisconnect 등은 아래 except/finally로
+        else:
+            recv_task.cancel()
+            await wsutil.close_quietly(ws, *drop_close)
     except WebSocketDisconnect:
         pass
     finally:
@@ -686,10 +733,9 @@ async def ws_terminal(ws: WebSocket, session_id: str):
         # 그 경우 unsubscribe할 대상이 없으므로 건너뛴다.
         if on_data is not None:
             pty_mgr.unsubscribe(session_id, on_data)
-        if send_task is not None:
-            send_task.cancel()
-        if hb_task is not None:
-            hb_task.cancel()
+        for task in (send_task, hb_task, recv_task, drop_wait):
+            if task is not None:
+                task.cancel()
         session_watchdog.cancel()
         pty_exit_watch.cancel()
         if pty_paused:
