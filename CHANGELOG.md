@@ -14,6 +14,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 - Resume an ended conversation with a chosen account (Claude: the conversation is copied into that account's folder, the original is kept) and/or with permission checks skipped (bypass). New items in the ended-conversation menu: "Resume with an account…", "Resume with bypass", and both; bypass asks for confirmation first. Human browser sessions only.
 
+- Settings → Voice and notifications → Notifications → "Push notification rules": turn the waiting-for-approval, task-done and access-request pushes on or off and choose when each is skipped — while you are viewing that session (default), never, or while any screen is connected (the old behavior). Task-done and access-request pushes now follow the same "viewing that session" rule as waiting-for-approval by default, so a hidden tab no longer blocks them.
+
 ### Fixed
 
 - "Waiting for approval" Web Push now goes out whenever a session enters waiting — hook-detected prompts (permission, AskUserQuestion, plan approval, Codex questions) included and with no browser open — once per prompt, kept by the push service for 10 minutes (high urgency, one per session so repeats replace). It is skipped only while a screen is visibly focused on that session with input in the last 3 minutes; a hidden tab no longer blocks it. Approval-button tokens no longer restart at 1 after a server restart.

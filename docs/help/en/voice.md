@@ -7,7 +7,7 @@ Settings → "Voice and notifications" groups controls by task:
 - **Voice input:** input target, confirmation, Auto stop, partial results and Show mic button on phone. Turn the last item off to hide the floating mic and focus-mode mic key on this device; Open voice status remains available for recording.
 - **Read aloud:** current-session output and new-session defaults.
 - **Model management:** model selection, installation and downloaded files.
-- **Notifications:** Web push subscription and test delivery.
+- **Notifications:** Web push subscription and test delivery, and "Push notification rules". For waiting for approval, task done and access requests you can turn the push on or off and pick when to skip it: "Skip if the session is being viewed" (default — not sent while a device has that session on screen, in focus, with input in the last 3 minutes; an access request not tied to a session is skipped while any screen is viewed that way), "Always send", or "Skip if any screen is connected" (the old behavior). The rules apply to every device.
 - **Desktop voice:** Voice-only mode and connected screens.
 
 ## 1. Voice Daemon (global desktop hotkey)

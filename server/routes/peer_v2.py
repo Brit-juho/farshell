@@ -50,7 +50,7 @@ def _err(e: ShareError):
 
 
 async def _announce(view: dict | None) -> None:
-    """새 보류 요청을 이 서버의 사람에게 — 열린 브라우저가 있으면 이벤트, 없으면 웹 푸시(세션 이름·내용 없이)."""
+    """새 보류 요청을 이 서버의 사람에게 — 열린 브라우저에는 이벤트, 웹 푸시는 알림 규칙에 따라(세션 이름·내용 없이)."""
     if not view:
         return
     try:

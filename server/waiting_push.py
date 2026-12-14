@@ -9,8 +9,9 @@
 
   - **중복 제거**: `prompt_id`마다 한 번(대기 회차당 한 번). 같은 세션이 SESSION_GUARD_SEC 안에 다시 들어오면
     (화면 자리표시 → 훅 소유자 교대, 다시 그리기 깜빡임) 버린다.
-  - **억제**: 어떤 화면이 그 세션을 보이는 채·초점을 가진 채 최근 WATCH_WINDOW_SEC 안에 입력이 있었다고
-    알렸을 때만(`/ws-workspace` `visibility` 메시지 — routes/system.py). 모르면 보낸다(중복이 유실보다 낫다).
+  - **억제**: 설정 규칙(`notify_rules`, `notify.waitingPush`/`notify.waitingSkip`)을 따른다. 기본은 어떤 화면이 그 세션을
+    보이는 채·초점을 가진 채 최근 WATCH_WINDOW_SEC 안에 입력이 있었다고 알렸을 때만 생략(`/ws-workspace` `visibility`
+    메시지 — routes/system.py). 모르면 보낸다(중복이 유실보다 낫다).
   - **전달**: ttl·Urgency high·세션별 Topic/tag — 폰이 잠들어 있어도 보관되고, 같은 세션의 다음 알림이 앞 것을 덮는다.
   - **본문**: 세션 이름·경로·명령을 싣지 않는다(잠금화면). Topic/tag는 이름의 해시다.
 """
@@ -71,18 +72,26 @@ def forget(conn_key: int) -> None:
         _presence.pop(conn_key, None)
 
 
+def _present(st: dict, now: float) -> bool:
+    at = st.get("active_at")
+    return bool(st.get("visible") and st.get("focused") and at is not None and now - at <= WATCH_WINDOW_SEC)
+
+
 def is_watched(session: Optional[str], now: Optional[float] = None) -> bool:
     if not session:
         return False
     now = time.time() if now is None else now
     with _lock:
         states = list(_presence.values())
-    for st in states:
-        at = st.get("active_at")
-        if (st.get("visible") and st.get("focused") and st.get("session") == session
-                and at is not None and now - at <= WATCH_WINDOW_SEC):
-            return True
-    return False
+    return any(st.get("session") == session and _present(st, now) for st in states)
+
+
+def any_watched(now: Optional[float] = None) -> bool:
+    """세션과 무관하게 보이는 채 · 초점을 가진 채 · 최근 입력이 있는 화면이 하나라도 있는가(세션에 묶이지 않은 알림용)."""
+    now = time.time() if now is None else now
+    with _lock:
+        states = list(_presence.values())
+    return any(_present(st, now) for st in states)
 
 
 # --- 대기 진입 ---------------------------------------------------------------
@@ -143,10 +152,17 @@ def _text(session: Optional[str]) -> tuple[str, str]:
     return tr("승인 대기"), tr("세션에서 확인이 필요합니다")
 
 
+def _notify_connected() -> bool:
+    import deps
+    return bool(deps.notify_clients)
+
+
 def _deliver(ent: dict) -> None:
     session = ent.get("tmux_session")
-    if is_watched(session):
-        logger.info("승인 대기 푸시 생략 — 그 세션을 보고 있는 화면이 있다")
+    import notify_rules
+    ok, why = notify_rules.decide("waiting", sessions=[session], connected=_notify_connected)
+    if not ok:
+        logger.info("승인 대기 푸시 생략 — %s", why)
         return
     try:
         import push

@@ -187,24 +187,47 @@ def request_view(r: dict, snap: Optional[dict]) -> dict:
 
 
 async def _announce(req: dict, snap: dict) -> None:
-    """새 보류 요청을 사용자에게. 열린 브라우저가 있으면 이벤트, 없으면 웹 푸시."""
+    """새 보류 요청을 사용자에게 — 열린 브라우저에는 이벤트, 웹 푸시는 알림 규칙에 따라."""
     await announce_view(request_view(req, snap), tr("공유 세션 사용 승인이 필요합니다"))
 
 
 async def announce_view(view: dict, push_body: str, *, kind: Optional[str] = None, legacy: bool = True) -> None:
     """이미 만든 요청 화면값(`request_view` 모양)을 알린다 — 공유 요청과 메시지 요청이 같이 쓴다.
+    웹 푸시는 설정 규칙(notify_rules, `notify.accessPush`/`notify.accessSkip`)을 따른다.
     `legacy=False` 는 옛 모양(agent/target)이 아닌 요청(generic)이라 옛 이벤트를 내지 않는다."""
     if legacy:
         await _broadcast({"type": "agent_share_request", "request": view})
     await authz_events.emit(authz_events.request_event(view.get("id", ""), kind or _kind_of_view(view)))
     try:
+        import notify_rules
         import push
         import routes.system as system_routes
-        if not getattr(system_routes, "_workspace_clients", None) and push.available():
+        names = access_sessions(view)
+        rule = await asyncio.to_thread(notify_rules.read, "access")
+        ok, why = notify_rules.decide(
+            "access", sessions=names, any_session=not names, rule=rule,
+            connected=lambda: bool(getattr(system_routes, "_workspace_clients", None)))
+        if not ok:
+            logger.info("접근 요청 푸시 생략 — %s", why)
+        elif push.available():
             # 잠금화면에 뜨는 글 — 세션 이름·닉네임·내용은 싣지 않는다.
             await asyncio.to_thread(push.send, tr("에이전트 접근 요청"), push_body, "/")
     except Exception as e:  # noqa: BLE001
         logger.debug(f"공유 요청 푸시 실패: {e}")
+
+
+def access_sessions(view: dict) -> list[str]:
+    """접근 요청과 묶인 로컬 세션 이름 — 요청한 에이전트 세션과 대상 세션. 원격(generic)·호스트 권한 요청처럼
+    세션이 없으면 빈 목록(→ 푸시 규칙은 세션과 무관하게 「보고 있는 화면이 하나라도 있는가」로 본다)."""
+    out: list[str] = []
+    if not isinstance(view, dict):
+        return out
+    for side in ("agent", "target"):
+        part = view.get(side)
+        name = part.get("name") if isinstance(part, dict) else None
+        if isinstance(name, str) and name and name not in out:
+            out.append(name)
+    return out
 
 
 # --- 에이전트용 -------------------------------------------------------------------------------
