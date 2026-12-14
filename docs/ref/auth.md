@@ -786,7 +786,12 @@ both the cookie check (`verify_device`) and the session check (`session_device`,
 `session_elevated_until`) go through the same `_alive` judgement in `auth/devices.py`,
 and `/api/auth` issues the session with `min(SESSION_TTL, device remaining)`. Open
 WebSockets are closed by the existing 60-second `spawn_session_watchdog`, which re-runs
-`check_request`. Any new place that trusts a device id has to use `find_alive_device`,
+`check_request` (4001 `session_expired`). This includes the remote-terminal proxy
+`/ws/remote/*` and the host-switch relay `/ws/hosts/*/relay/*`: when the watchdog closes the
+browser side they also close the upstream connection to the other Mac. Sockets with no session
+token to re-check (auth off, or a relayed socket that arrived by peer signature — `vt_relay`)
+are not watched here; peer revocation for relayed sockets is `peer_relay._revocation_watchdog`
+(`test_ws_remote_session_watchdog.py`). Any new place that trusts a device id has to use `find_alive_device`,
 not `_find_device`.
 
 ## Boundary values beat stale env

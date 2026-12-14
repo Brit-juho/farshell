@@ -23,6 +23,7 @@ import re
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
+import auth
 import host_store
 from authz import host_gate
 from i18n import tr
@@ -132,7 +133,8 @@ def _ws_url(base_url: str, path: str) -> str:
 @router.websocket("/ws/remote/{host_id}/{tmux_name}")
 async def ws_remote(ws: WebSocket, host_id: str, tmux_name: str):
     # 브라우저 쪽 인증은 평소와 같다(로컬 터미널 WS와 동일한 다중 소스).
-    if _ws_auth_token(ws) is None:
+    token = _ws_auth_token(ws)
+    if token is None:
         await ws.close(code=4001, reason="Unauthorized")
         return
     await ws.accept()
@@ -224,10 +226,16 @@ async def ws_remote(ws: WebSocket, host_id: str, tmux_name: str):
     down = asyncio.create_task(_down())
     up = asyncio.create_task(_up())
     hb = asyncio.create_task(browser_heartbeat(ws, lambda: last_seen))
+    # 연결 중 이 맥의 로그인 세션이 만료되거나 기기가 회수되면 4001 로 닫는다(로컬 칸
+    # `routes/pty.py` 와 같은 재검사). 닫히면 프록시 전체를 끝내 상류(B)도 곧바로 끊는다.
+    # 토큰이 ""(인증 꺼짐·peer 중계로 들어온 소켓)이면 감시할 것이 없어 바로 끝나는 태스크라
+    # 대기 목록에 넣지 않는다 — 넣으면 연결이 열리자마자 끝난다.
+    session_watchdog = auth.spawn_session_watchdog(ws, token)
+    tasks = {down, up, hb} | ({session_watchdog} if token else set())
     reg = (ws, asyncio.get_running_loop())
     _OPEN.setdefault(peer["id"], set()).add(reg)
     try:
-        done, pending = await asyncio.wait({down, up, hb}, return_when=asyncio.FIRST_COMPLETED)
+        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for t in pending:
             t.cancel()
     except WebSocketDisconnect:
@@ -237,6 +245,7 @@ async def ws_remote(ws: WebSocket, host_id: str, tmux_name: str):
         down.cancel()
         up.cancel()
         hb.cancel()
+        session_watchdog.cancel()
         try:
             await upstream.close()
         except Exception:

@@ -30,6 +30,7 @@ from fastapi import APIRouter, Request, WebSocket
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
+import auth
 import host_store
 from authz import host_gate
 from authz import scopes as authz_scopes
@@ -139,7 +140,8 @@ async def host_relay(host_id: str, rest: str, request: Request):
 
 @router.websocket("/ws/hosts/{host_id}/relay/{rest:path}")
 async def host_relay_ws(ws: WebSocket, host_id: str, rest: str):
-    if _ws_auth_token(ws) is None:
+    token = _ws_auth_token(ws)
+    if token is None:
         await ws.close(code=4001, reason="Unauthorized")
         return
     await ws.accept()
@@ -198,11 +200,16 @@ async def host_relay_ws(ws: WebSocket, host_id: str, rest: str):
 
     down = asyncio.create_task(_down())
     up = asyncio.create_task(_up())
+    # 연결 중 이 맥의 로그인 세션이 만료되거나 기기가 회수되면 4001 로 닫고 상류도 끊는다
+    # (`routes/peer_proxy.py` 와 같은 이유·방식). 토큰이 ""면 감시할 것이 없어 대기 목록에서 뺀다.
+    session_watchdog = auth.spawn_session_watchdog(ws, token)
+    tasks = {down, up} | ({session_watchdog} if token else set())
     try:
-        await asyncio.wait({down, up}, return_when=asyncio.FIRST_COMPLETED)
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     finally:
         down.cancel()
         up.cancel()
+        session_watchdog.cancel()
         try:
             await upstream.close()
         except Exception:  # noqa: BLE001
