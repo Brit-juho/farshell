@@ -229,8 +229,34 @@ def _current_origin() -> str:
 # --- 발송 -------------------------------------------------------------------
 
 
-def send(title: str, body: str = "", url: str = "/") -> dict:
-    """모든 유효 구독에 발송. blocking — 호출부가 to_thread 로 감싼다."""
+_URGENCIES = ("very-low", "low", "normal", "high")
+
+
+def _delivery_options(ttl, urgency, topic) -> tuple[int, dict]:
+    """(ttl, 추가 헤더). 잘못된 값은 버린다 — 푸시 서버가 헤더 하나 때문에 요청 전체를 거절하지 않게.
+
+    ttl 기본 0은 pywebpush 기본값 그대로다: 푸시 서버가 지금 기기에 못 주면 바로 버린다(폰이 잠들어
+    있으면 사라진다). 사람 답을 기다리는 알림은 호출부가 ttl을 준다. Topic은 RFC 8030: URL-safe base64
+    알파벳 32자 이하 — 같은 Topic의 보관 중인 메시지를 새 것이 덮는다."""
+    headers: dict = {}
+    try:
+        t = int(ttl) if ttl is not None else 0
+    except (TypeError, ValueError):
+        t = 0
+    t = max(0, min(t, 28 * 24 * 3600))
+    if urgency in _URGENCIES:
+        headers["Urgency"] = urgency
+    if isinstance(topic, str) and 0 < len(topic) <= 32 and all(
+            c.isascii() and (c.isalnum() or c in "-_") for c in topic):
+        headers["Topic"] = topic
+    return t, headers
+
+
+def send(title: str, body: str = "", url: str = "/", *, ttl: int | None = None,
+         urgency: str | None = None, topic: str | None = None, tag: str | None = None) -> dict:
+    """모든 유효 구독에 발송. blocking — 호출부가 to_thread 로 감싼다.
+
+    `tag`는 기기 알림 태그(sw.js가 읽는다 — 같은 태그는 덮는다). 이름·경로를 넣지 말 것(해시만)."""
     if not available():
         return {"ok": False, "error": "unavailable", "sent": 0}
     signer = _vapid()
@@ -242,11 +268,15 @@ def send(title: str, body: str = "", url: str = "/") -> dict:
         return {"ok": True, "sent": 0, "reason": tr("구독 없음")}
 
     cur = _current_origin()
-    payload = json.dumps({
+    data = {
         "title": title[:MAX_BODY],
         "body": (body or "")[:MAX_BODY],
         "url": url,
-    }, ensure_ascii=False)
+    }
+    if isinstance(tag, str) and tag:
+        data["tag"] = tag[:64]
+    payload = json.dumps(data, ensure_ascii=False)
+    ttl_sec, headers = _delivery_options(ttl, urgency, topic)
 
     from pywebpush import WebPushException, webpush
 
@@ -268,6 +298,8 @@ def send(title: str, body: str = "", url: str = "/") -> dict:
                 # sign()이 claims 를 변형하므로 매 호출 새 dict 를 준다.
                 vapid_claims={"sub": _SUBJECT},
                 timeout=10,
+                ttl=ttl_sec,
+                headers=dict(headers) if headers else None,
             )
             sent += 1
         except WebPushException as e:

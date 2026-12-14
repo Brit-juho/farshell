@@ -1294,11 +1294,26 @@ def on_agent_event(session: Optional[str], status: Optional[str], payload: dict)
         _write(data)
         child_side, parent_side = dict(item["child"]), dict(item["parent"])
     _flush(did)
-    child_name, parent_name = _label(child_side), _label(parent_side)
-    if status == "waiting":
-        _push(tr("하위 세션이 승인을 기다립니다"), f"{parent_name} → {child_name}")
-    else:
-        _push(tr("하위 세션이 보고 없이 멈췄습니다"), f"{parent_name} → {child_name}")
+    # 승인 대기 푸시는 여기서 보내지 않는다 — 대기 진입 공통 진입점(waiting_push)이 이 위임 문구
+    # (waiting_push_text)로 한 번 보낸다. 여기서도 보내면 같은 대기에 푸시가 두 번 갔다.
+    if status != "waiting":
+        _push(tr("하위 세션이 보고 없이 멈췄습니다"), f"{_label(parent_side)} → {_label(child_side)}")
+
+
+def waiting_push_text(session: Optional[str]) -> Optional[tuple[str, str]]:
+    """그 세션이 열린 위임의 자식이면 승인 대기 푸시 문구(제목, 본문). 아니면 None — waiting_push가 일반 문구를 쓴다."""
+    if not session:
+        return None
+    ident = _session_identity(session)
+    if not ident:
+        return None
+    with _locked():
+        data = _read()
+        item = next((x for x in data["items"] if x["child"]["key"] == ident["key"] and x["state"] in OPEN_STATES), None)
+        if item is None:
+            return None
+        child_side, parent_side = dict(item["child"]), dict(item["parent"])
+    return tr("하위 세션이 승인을 기다립니다"), f"{_label(parent_side)} → {_label(child_side)}"
 
 
 def on_child_working(session: Optional[str]) -> None:

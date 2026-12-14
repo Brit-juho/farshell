@@ -671,6 +671,10 @@ async def ws_workspace(websocket: WebSocket):
                 await wsutil.send_probe_ack(websocket, prober.ack_for(msg))
                 continue
             handle_visibility(websocket, _workspace_hidden, raw, kick_sessions)
+            if isinstance(msg, dict) and msg.get("type") == "visibility":
+                # 승인 대기 푸시 억제의 근거 — 이 화면이 어느 세션을 보이는 채·초점을 가진 채 쓰고 있는가.
+                import waiting_push
+                waiting_push.note_presence(id(websocket), msg)
     except WebSocketDisconnect:
         pass
     except Exception:
@@ -680,6 +684,8 @@ async def ws_workspace(websocket: WebSocket):
         pinger.cancel()
         _workspace_hidden.discard(websocket)
         _workspace_clients.discard(websocket)
+        import waiting_push
+        waiting_push.forget(id(websocket))
 
 
 # ---------------------------------------------------------------------------

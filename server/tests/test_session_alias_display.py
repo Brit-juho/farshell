@@ -60,8 +60,10 @@ def test_delegation_waiting_push_uses_aliases(aliased, monkeypatch, tmp_path):
             "parent": {"key": "p:1", "name": "dev", "pane": "%1"}, "outbox": []}
     with delegation._locked():
         delegation._write({"items": [item], "spawns": []})
+    # 승인 대기 푸시는 공통 진입점(waiting_push)이 보낸다 — on_agent_event는 부모 큐 알림만 하고 푸시하지 않는다.
     delegation.on_agent_event("s-3f9a2c1d", "waiting", {})
-    assert pushed == ["dev → 버그 수정"]
+    assert pushed == []
+    assert delegation.waiting_push_text("s-3f9a2c1d")[1] == "dev → 버그 수정"
 
 
 # --- 에이전트 메시지 ------------------------------------------------------------------------

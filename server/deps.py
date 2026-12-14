@@ -9,7 +9,6 @@ from __future__ import annotations
 import logging
 
 from fastapi import WebSocket
-from i18n import tr
 from pty_manager import PTYManager
 from session_store import SessionStore
 from output_watcher import OutputWatcher
@@ -174,33 +173,9 @@ def _on_waiting_change(pty_session_id: str, waiting: bool) -> None:
     for sid in targets or [f"pane:{tmux_name}"]:
         agent_status.on_waiting(sid, waiting, question=question, options=options, kind=kind,
                                 session=tmux_name)
-
-    # A5: 승인 대기는 **사용자가 답해야만 풀리는** 상태라, 화면을 안 보고 있으면
-    # 세션이 그대로 멈춰 있는다. 기존 "작업 완료" 푸시와 같은 규칙을 그대로 따른다:
-    #   - WS 클라이언트가 하나라도 붙어 있으면 보내지 않는다(같은 알림 두 번 방지)
-    #   - 본문에 명령·경로·코드를 넣지 않는다(잠금화면에 그대로 뜬다).
-    #     세션 이름조차 넣지 않는다 — 사용자가 프로젝트 이름으로 세션을 짓는 일이
-    #     흔해서, 그 자체가 경로만큼 알려주는 정보가 된다.
-    if waiting:
-        _push_waiting_notice()
-
-
-def _push_waiting_notice() -> None:
-    if notify_clients:
-        return
-    try:
-        import asyncio
-
-        import push
-
-        if not push.available():
-            return
-        loop = asyncio.get_running_loop()
-        loop.create_task(asyncio.to_thread(push.send, tr("승인 대기"), tr("세션에서 확인이 필요합니다"), "/"))
-    except RuntimeError:
-        pass  # 이벤트 루프 밖(테스트 등) — 푸시는 부가 기능이라 조용히 건너뛴다
-    except Exception:
-        pass
+    # 승인 대기 Web Push는 여기서 보내지 않는다 — 화면 감지는 브라우저가 붙어 있을 때만 돌아 폰을 닫으면
+    # 멈추고, 훅이 만든 대기는 이 경로를 지나지 않는다. 대기 진입(agent_status._set_status) 한 곳에서
+    # waiting_push가 보낸다(아래 set_waiting_hook).
 
 
 def _agent_for_pty(pty_session_id: str):
@@ -303,3 +278,8 @@ def _screen_probe(tmux_name: str, agent: str | None) -> dict | None:
 
 
 agent_status.set_screen_probe(_screen_probe)
+
+# 승인 대기 진입 → Web Push(waiting_push). 훅·화면 감지·화면 복구 공통 진입점.
+import waiting_push  # noqa: E402
+
+agent_status.set_waiting_hook(waiting_push.on_enter_waiting)

@@ -16,6 +16,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- "Waiting for approval" Web Push now goes out whenever a session enters waiting — hook-detected prompts (permission, AskUserQuestion, plan approval, Codex questions) included and with no browser open — once per prompt, kept by the push service for 10 minutes (high urgency, one per session so repeats replace). It is skipped only while a screen is visibly focused on that session with input in the last 3 minutes; a hidden tab no longer blocks it. Approval-button tokens no longer restart at 1 after a server restart.
+
 - Server watchdog launchd agent: run at normal priority instead of `Background` (a restarted server inherited the low priority and answered slowly), pass a fixed Homebrew-aware `PATH` so `fsh restart` finds `cloudflared`, and use the on-disk spelling of the script path. Re-run `fsh watchdog agent install` to refresh an existing agent.
 
 ---

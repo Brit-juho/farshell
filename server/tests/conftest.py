@@ -108,6 +108,19 @@ def _reset_preauth_state():
 
 
 @pytest.fixture(autouse=True)
+def _no_waiting_push():
+    """승인 대기 진입마다 Web Push 스레드가 뜨지 않게 한다(deps가 꽂는 훅). 시험하는 쪽은 test_waiting_push.py가 직접 건다."""
+    import agent_status
+    import waiting_push
+    saved = agent_status._waiting_hook
+    agent_status.set_waiting_hook(None)
+    waiting_push._reset_for_tests()
+    yield
+    agent_status.set_waiting_hook(saved)
+    waiting_push._reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def _reset_agent_owners():
     """agent_status의 세션 소유자·은퇴 목록은 모듈 전역이다. 테스트들은 `_state`만 비우는데,
     앞 테스트가 은퇴시킨 session_id("s" 등)를 다음 테스트가 다시 쓰면 이벤트가 무시된다."""
