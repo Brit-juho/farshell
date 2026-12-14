@@ -6,10 +6,34 @@ const notify = () => window.dispatchEvent(new Event('vt:catalog-changed'));
 // Claude CLI가 화면에 쓰는 이름. 모르는 값은 그대로 보여 준다.
 const PERMISSION_MODE_LABEL = { bypassPermissions: 'bypass permissions', acceptEdits: 'accept edits', plan: 'plan', default: 'default' };
 
+/** 이어서 시작 요청 본문. 계정(profile)과 권한 확인 건너뛰기(bypass)는 고른 때만 싣는다 — 안 고르면 예전과 같다(기록된 계정·모드 복원). */
+function resumeBody({ profile, bypass } = {}) {
+  const body = { operation_id: operationId() };
+  if (profile && profile !== 'none') body.profile = profile;
+  if (bypass === true) body.bypass = true;
+  return body;
+}
+
+/** 계정 메뉴를 열어 고른 계정으로 이어서 시작한다. 「계정 없음」을 고르면 계정 지정 없이(기록된 계정 그대로) 시작한다. */
+export async function pickAccount(anchor) {
+  const { openAccountMenu } = await import('../term/accounts-ui.js');
+  // 메뉴를 그냥 닫으면 끝내 안 풀린다 — 부른 쪽은 busy 표시를 걸기 전에 기다려야 한다.
+  return new Promise((resolve) => { openAccountMenu({ mode: 'once', anchor, onPick: (id) => resolve(id) }).catch(() => resolve(null)); });
+}
+
+/** bypass로 시작하기 전 확인 — 에이전트가 묻지 않고 파일·명령을 처리한다. */
+export function confirmBypass() {
+  return confirmDialog(t('권한 확인을 건너뛰고(bypass) 시작합니다. 에이전트가 파일 수정·명령 실행을 묻지 않고 처리합니다. 신뢰하는 폴더에서만 쓰세요.'),
+    { title: t('권한 확인 건너뛰기'), okLabel: t('bypass로 시작') });
+}
+
 export function notifyResumePolicy(result) {
   // 직전 권한 모드를 되살려 띄웠으면 말해 준다 — 확인 없이 bypass가 다시 켜지므로 눈에 띄어야 한다.
   if (result.permission_mode) {
     window.showToast?.(t('{mode} 모드로 이어서 시작했습니다', { mode: PERMISSION_MODE_LABEL[result.permission_mode] || result.permission_mode }), result.permission_mode === 'bypassPermissions' ? 'warn' : 'info');
+  }
+  if (result.bypass && !result.permission_mode) {
+    window.showToast?.(t('권한 확인을 건너뛰는 모드로 이어서 시작했습니다'), 'warn');
   }
   if (result.execution_policy?.provider === 'codex') {
     window.showToast?.(result.execution_policy.yolo
@@ -19,8 +43,8 @@ export function notifyResumePolicy(result) {
 }
 
 /** 종료된 세션을 같은 세션 id로 이어서 시작하고, 열려 있는 터미널 화면으로 가져온다. */
-export async function resumeSession(id, { signal } = {}) {
-  const result = await historyApi(`/api/session-catalog/sessions/${id}/resume`, { body: { operation_id: operationId() }, signal });
+export async function resumeSession(id, { signal, profile, bypass } = {}) {
+  const result = await historyApi(`/api/session-catalog/sessions/${id}/resume`, { body: resumeBody({ profile, bypass }), signal });
   notify();
   notifyResumePolicy(result);
   // 터미널 전환 실패는 시작 성공을 뒤집지 않는다. 행이 곧 실행 중 행으로 바뀐다.
@@ -32,8 +56,8 @@ export async function resumeSession(id, { signal } = {}) {
 
 /** 끝난 대화를 이어서 연다(저장소의 「종료 N」 — 저장소 2차). 그 대화의 폴더에 새 세션이 생기고 터미널로 가져온다.
  * 대화 보관함의 「이어가기」와 같은 API다(권한 설정 복원은 알림으로 알린다 — 세션 「이어서」와 같은 방식). */
-export async function resumeConversation(id, { signal } = {}) {
-  const result = await historyApi(`/api/session-history/conversations/${encodeURIComponent(id)}/resume`, { body: { operation_id: operationId() }, signal });
+export async function resumeConversation(id, { signal, profile, bypass } = {}) {
+  const result = await historyApi(`/api/session-history/conversations/${encodeURIComponent(id)}/resume`, { body: resumeBody({ profile, bypass }), signal });
   notify();
   notifyResumePolicy(result);
   try {

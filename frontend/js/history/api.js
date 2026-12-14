@@ -34,6 +34,11 @@ export function historyError(code) {
     invalid_replication_key: t('복제 공개키 형식이 올바르지 않습니다'),
     plan_expired: t('변경 계획이 만료됐습니다. 다시 검토하세요'),
     force_confirmation_required: t('실행 종료 확인이 필요합니다'),
+    profile_switch_unsupported: t('계정을 바꿔 이어서 시작하는 것은 Claude 대화만 지원합니다'),
+    profile_tool_mismatch: t('고른 계정이 이 대화의 도구(Claude·Codex)와 다릅니다'),
+    profile_conversation_conflict: t('고른 계정에 같은 대화가 다른 내용으로 이미 있어 덮어쓰지 않았습니다'),
+    profile_conversation_unavailable: t('대화 기록을 고른 계정으로 가져오지 못했습니다'),
+    invalid_profile: t('계정 값이 올바르지 않습니다'),
     launch_needs_review: t('실행 결과를 확인하지 못했습니다. 중복 실행하지 말고 터미널을 확인하세요'),
     store_unavailable: t('기록 저장소를 읽을 수 없습니다. 기존 파일을 보존했습니다'),
   })[code] || t('작업을 완료하지 못했습니다');

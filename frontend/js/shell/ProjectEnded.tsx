@@ -19,7 +19,7 @@ import { agentMark } from './agent-mark.js';
 import { Menu, type MenuItem } from './RailRow.js';
 import { endLines } from './RepoBranch.js';
 import { historyApi } from '../history/api.js';
-import { resumeConversation, setConversationArchived, agoLabel, archiveEnded } from '../history/session-actions.js';
+import { resumeConversation, setConversationArchived, agoLabel, archiveEnded, pickAccount, confirmBypass } from '../history/session-actions.js';
 
 export const ENDED_PAGE = 20;
 
@@ -160,8 +160,24 @@ export function ConversationItem(p: { conversation: EndedConversation; last: boo
     try { setPreview(await historyApi(`/api/session-history/conversations/${encodeURIComponent(c().id)}/resume-preview`)); }
     catch (e: any) { setError(e?.message || t('기록을 읽지 못했습니다')); }
   };
+  // 계정을 고르거나 권한 확인을 건너뛰고(bypass) 이어서 시작한다. 기본 「이어서 시작」은 그대로(기록된 계정·모드 복원).
+  const resumeWith = async (opts: { account?: boolean; bypass?: boolean }) => {
+    let profile: string | undefined;
+    if (opts.account) {
+      const picked = await pickAccount(null);
+      if (!picked) return;
+      if (picked !== 'none') profile = picked;
+    }
+    if (opts.bypass && !await confirmBypass()) return;
+    await run(() => resumeConversation(c().id, { profile, bypass: opts.bypass === true }));
+  };
   const items = (): MenuItem[] => [
-    ...(archived() ? [] : [{ icon: 'play', label: t('이어서 시작'), run: () => { void run(() => resumeConversation(c().id)); } }]),
+    ...(archived() ? [] : [
+      { icon: 'play', label: t('이어서 시작'), run: () => { void run(() => resumeConversation(c().id)); } },
+      { icon: 'user', label: t('계정 골라 이어서 시작'), run: () => { void resumeWith({ account: true }); } },
+      { icon: 'play', label: t('bypass로 이어서 시작'), run: () => { void resumeWith({ bypass: true }); } },
+      { icon: 'user', label: t('계정 골라 bypass로 이어서 시작'), run: () => { void resumeWith({ account: true, bypass: true }); } },
+    ]),
     { icon: 'history', label: t('대화 보기'), run: () => { void openHistory(); } },
     archived()
       ? { icon: 'archive', label: t('보관 해제'), run: () => { void run(() => setConversationArchived(c().id, false)); } }

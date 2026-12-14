@@ -138,9 +138,48 @@ def _launch_in_shell(name, cwd, argv, path_env, selection):
     return rc == 0
 
 
-def resume(cid, opid, *, sid=None):
+YOLO_POLICY = {'approval_policy': 'never', 'approvals_reviewer': 'user', 'sandbox_policy': {'type': 'danger-full-access'}}
+MAX_IMPORT_BYTES = 512 * 1024 * 1024
+
+
+def _import_conversation(source_root, relatives, profile_id):
+    """선택한 계정(프로필) 폴더에 대화 기록 파일을 복사한다 — 원본은 그대로 두고 덮어쓰지 않는다.
+    대상에 같은 내용이 이미 있으면 그대로 쓰고, 다른 내용이 있으면 거절한다. 전역 기록을 공유하는 프로필은 복사할 것이 없다."""
+    import agent_profiles
+    import agent_profile_share
+    import config_io
+    try:
+        target_root = agent_profiles.root(profile_id)
+        if agent_profile_share.is_history_shared(profile_id):
+            return target_root
+        for relative in relatives:
+            sha, _size, _ = fsguard.hash_profile_file(Path(source_root), relative, MAX_IMPORT_BYTES)
+            target = fsguard.profile_file(target_root, relative)
+            if target.exists():
+                if fsguard.hash_profile_file(target_root, relative, MAX_IMPORT_BYTES)[0] != sha:
+                    raise Refused('profile_conversation_conflict')
+                continue
+            fsguard.private_profile_directory(target.parent)
+            with config_io.locked(target):
+                if target.exists():
+                    raise Refused('profile_conversation_conflict')
+                fsguard.copy_profile_file(Path(source_root), relative, target, sha, MAX_IMPORT_BYTES)
+    except (fsguard.FsDenied, fsguard.FsChanged, OSError):
+        raise Refused('profile_conversation_unavailable') from None
+    return target_root
+
+
+def resume(cid, opid, *, sid=None, profile=None, bypass=False):
+    """`profile`: 이 계정(프로필)으로 이어서 시작한다(Claude만 — 대화 기록을 그 계정 폴더로 복사한다).
+    `bypass`: 권한 확인을 건너뛰고 시작한다(기본은 마지막으로 기록된 모드 복원). 둘 다 사람이 누른 요청만 쓴다(라우트가 확인)."""
     identifier(cid)
     identifier(opid)
+    if profile is not None:
+        import agent_profiles
+        if not isinstance(profile, str) or not agent_profiles.ID.fullmatch(profile):
+            raise Refused('invalid_profile', 400)
+    if type(bypass) is not bool:
+        raise Refused('invalid_request', 400)
     if sid is not None:
         identifier(sid)
     with store_lock.exclusive(directory() / 'lifecycle.lock'):
@@ -190,25 +229,39 @@ def resume(cid, opid, *, sid=None):
         path_env = cli_resolve.launch_path(binary, recorded_env)
         # 계정: 대화가 등록된 계정 폴더에서 기록됐으면 그 계정으로 띄운다(새 세션을 계정으로 만들 때와 같은 주입).
         selection = None
-        profile_id = _profile_for_root(root, conversation['provider'])
+        profile_id = profile or _profile_for_root(root, conversation['provider'])
+        if profile and conversation['provider'] != 'claude':
+            raise Refused('profile_switch_unsupported')
         if profile_id:
             import session_profile
             try:
                 selection = session_profile.select(profile_id)
             except session_profile.SlotRefused as error:
                 raise Refused(error.code) from None
+            if profile and (selection is None or [p['tool'] for p in selection.profiles] != [conversation['provider']]):
+                raise Refused('profile_tool_mismatch')
         native = conversation['native_id']
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,160}', native):
             raise Refused('native_identity_unverified')
         # Restore the recorded policy explicitly, including OFF; current config is not evidence.
         mode, policy, witnesses = None, None, []
         if source['provider'] == 'claude':
-            with database() as db:
-                mode = permission_modes.lookup(db, native, root=str(root))
+            if bypass:
+                mode = 'bypassPermissions'     # 사람이 명시한 요청 — 기록된 모드보다 우선한다
+            else:
+                with database() as db:
+                    mode = permission_modes.lookup(db, native, root=str(root))
         else:
-            policy, witnesses = execution_policy.read_codex(root, native_files, native)
+            if bypass:
+                policy = dict(YOLO_POLICY)
+            else:
+                policy, witnesses = execution_policy.read_codex(root, native_files, native)
             execution_policy.require_cli(binary)
-        argv = resume_argv(source['provider'], binary, root, native, mode, policy=policy, account_injected=selection is not None)
+        config_root = root
+        if profile:
+            # 선택한 계정 폴더로 대화 기록을 가져온 뒤 그 폴더를 설정 폴더로 쓴다.
+            config_root = _import_conversation(root, native_files, profile)
+        argv = resume_argv(source['provider'], binary, config_root, native, mode, policy=policy, account_injected=selection is not None)
         placement = inventory.inspect_workspace(str(cwd))
         # 새 tmux 이름은 다른 생성 경로와 같은 규칙(대화를 시작한 폴더의 저장소 이름, 겹치면 -2·-3)이다.
         # 예전 `fsh-<32자리>`는 사람이 읽을 수 없었다. 이름은 열쇠가 아니다 — 이 실행은 런타임 신원으로 묶인다.
@@ -240,6 +293,10 @@ def resume(cid, opid, *, sid=None):
                 result['permission_mode'] = mode
             if policy:
                 result['execution_policy'] = execution_policy.summary(policy)
+            if profile:
+                result['profile'] = profile
+            if bypass:
+                result['bypass'] = True
             prior = _begin(db, opid, 'resume', sid, {'conversation_id': cid, 'session_id': sid}, result)
             if prior:
                 return {'operation_id': opid, 'state': prior['state'], **json.loads(prior['result'])}
@@ -250,7 +307,7 @@ def resume(cid, opid, *, sid=None):
                 if (not current_source or not current_source['enabled']
                         or current_source['revision'] != source['revision'] or current_source['root'] != source['root']):
                     raise Refused('source_unavailable')
-                if source['provider'] == 'claude':
+                if source['provider'] == 'claude' and not bypass:
                     if permission_modes.lookup(db, native, root=str(root)) != mode:
                         raise Refused('execution_policy_changed')
         except Refused:
@@ -306,7 +363,7 @@ def resume_preview(sid):
             'name': session_names.preview_alias(base) if base else None}
 
 
-def resume_session(sid, opid):
+def resume_session(sid, opid, *, profile=None, bypass=False):
     """Restart a stopped session by resuming its latest verified conversation under the same session id."""
     identifier(sid)
     identifier(opid)
@@ -325,7 +382,7 @@ def resume_session(sid, opid):
             cid = resume_target(db, sid)
             if not cid:
                 raise Refused('no_resumable_conversation')
-    return resume(cid, opid, sid=sid)
+    return resume(cid, opid, sid=sid, profile=profile, bypass=bypass)
 
 
 def _exists(root, relative, provider,native_id=None):
