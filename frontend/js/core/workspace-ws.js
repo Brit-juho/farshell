@@ -122,9 +122,28 @@ function _connectNow() {
 // 2026-09-30 — 서버의 세션 목록 감시는 보이는 화면이 하나도 없으면 쉰다
 // (routes/system.py _workspace_hidden). 예전 폴링이 `document.hidden`이면 쉬던
 // 것과 같은 효과를 서버 쪽에서 내려면 화면이 알려 줘야 한다.
+//
+// 같은 메시지에 「이 화면이 지금 어느 세션을 초점을 가진 채 쓰고 있는가」를 싣는다(core/presence.js가
+// setVisibilityExtra로 채운다) — 서버가 승인 대기 푸시를 그 세션을 보고 있는 사람이 있을 때만 생략한다
+// (server/waiting_push.py). 여기서는 store를 import하지 않는다(의존을 늘리지 않음).
+let _visibilityExtra = null;
+
+/** visibility 메시지에 덧붙일 필드를 돌려주는 함수를 건다(`{focused, session, idle_ms}`). */
+export function setVisibilityExtra(fn) {
+  _visibilityExtra = typeof fn === 'function' ? fn : null;
+}
+
 function _sendVisibility() {
   if (!_ws || _ws.readyState !== 1) return;
-  try { _ws.send(JSON.stringify({ type: 'visibility', hidden: !!document.hidden })); } catch (_) { /* 다음 전환 때 다시 */ }
+  let extra = null;
+  try { extra = _visibilityExtra ? _visibilityExtra() : null; } catch (_) { extra = null; }
+  const msg = { ...(extra && typeof extra === 'object' ? extra : {}), type: 'visibility', hidden: !!document.hidden };
+  try { _ws.send(JSON.stringify(msg)); } catch (_) { /* 다음 전환 때 다시 */ }
+}
+
+/** 초점·활성 세션·입력이 바뀌었을 때 지금 상태를 다시 알린다(연결 전이면 열릴 때 보낸다). */
+export function reportPresence() {
+  _sendVisibility();
 }
 
 // 재연결 타이머를 기다리는 중이면 기다리지 않고 바로 붙는다(복귀·죽은 소켓 교체).

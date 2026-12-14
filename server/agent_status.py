@@ -414,9 +414,10 @@ def _sweep_one(sid: str, ent: dict, now: float, ttls: dict) -> int:
 
 
 # P1-1(ADR-33) — 승인 응답 경쟁. 화면 둘이 같은 선택지를 거의 동시에 눌러도
-# 첫 요청만 통과시키기 위한 토큰. 모듈 전역 단조 증가 — 서버 재시작 시 0으로
-# 돌아가도 안전하다(`_state`도 함께 비므로 옛 토큰을 든 엔트리가 없다, E8).
-_prompt_seq = 0
+# 첫 요청만 통과시키기 위한 토큰. 모듈 전역 단조 증가. 서버를 다시 띄우면 `_state`는 비지만
+# **열려 있던 화면은 옛 버튼(옛 토큰)을 들고 있다** — 0부터 다시 세면 그 옛 버튼의 "1"이 같은 세션의
+# 새 질문 "1"과 맞아 엉뚱한 답이 들어갈 수 있었다. 그래서 `_turn_seq`처럼 시작값을 시각(ms)으로 둔다.
+_prompt_seq = int(time.time() * 1000)
 # 완료 턴 번호는 엔트리마다가 아니라 서버 전체에서 늘어난다 — 같은 tmux 세션에서 CLI를 바꿔 띄우면(엔트리가 바뀜)
 # 앞 CLI의 늦은 확인 요청(turn=1)이 새 CLI의 첫 완료(turn=1)를 지웠다. 서버 재시작 뒤에도 옛 화면의 턴과 겹치지 않게
 # 시작값을 시각(ms)으로 둔다.
@@ -512,6 +513,31 @@ def _set_status(ent: dict, status: str, now: Optional[float] = None) -> None:
         _prompt_seq += 1
         ent["prompt_id"] = str(_prompt_seq)
         ent["_prompt_fp"] = fp
+    if prev != WAITING:
+        _notify_enter_waiting(ent)
+
+
+# 대기 진입 알림(Web Push) — 훅·화면 감지·만료 직전 화면 복구가 모두 `_set_status`를 지나므로 여기 한 곳에서
+# 「waiting이 아니던 엔트리가 waiting이 됐다」를 알린다. 실제 발송·억제·중복 제거는 waiting_push가 맡고
+# deps가 꽂는다(순환 import 방지). 이미 waiting인 채 질문만 바뀌는 것은 같은 대기 회차라 알리지 않는다.
+_waiting_hook: Optional[Callable[[dict], None]] = None
+
+
+def set_waiting_hook(fn: Optional[Callable[[dict], None]]) -> None:
+    global _waiting_hook
+    _waiting_hook = fn
+
+
+def _notify_enter_waiting(ent: dict) -> None:
+    fn = _waiting_hook
+    if fn is None:
+        return
+    try:
+        fn({"host": ent.get("host", LOCAL_HOST), "session_id": ent.get("session_id"),
+            "tmux_session": ent.get("tmux_session"), "prompt_id": ent.get("prompt_id"),
+            "kind": ent.get("kind")})
+    except Exception as e:  # noqa: BLE001 — 알림 실패가 상태 전이를 막으면 안 된다
+        logger.warning(f"대기 알림 실패: {type(e).__name__}")
 
 
 def _entry(sid: str, cwd: Optional[str] = None, host: str = LOCAL_HOST) -> dict:

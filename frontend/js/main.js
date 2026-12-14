@@ -25,6 +25,7 @@ import './core/api.js';
 import { verifyRelayHost } from './core/host-route.js';
 verifyRelayHost();
 import './core/store.js';
+import './core/presence.js';   // 승인 대기 푸시 억제 — 지금 보고 있는 세션을 /ws-workspace로 알린다
 // 정적 HTML의 <svg data-icon> 자리를 ui/icons.js 도형으로 채운다 — 원본은 icons.js 하나.
 import { hydrateIcons } from './ui/icons.js';
 hydrateIcons();
