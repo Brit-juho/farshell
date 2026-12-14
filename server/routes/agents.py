@@ -7,7 +7,7 @@ import json
 import logging
 import os
 import re
-from typing import Literal
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
@@ -654,8 +654,26 @@ async def agent_event(request: Request):
                                 "resolved_by": how})
     _kick_agents()
 
-    return {"ok": True, "state": public_state, "queue_scheduled": queued, "resolved_by": how,
-            "identity": verdict}
+    out = {"ok": True, "state": public_state, "queue_scheduled": queued, "resolved_by": how,
+           "identity": verdict}
+    if event == "stop":
+        # ntfy/Telegram 완료 알림(server/tts_hook.sh — agent_hook.sh가 stop 뒤에 부른다)을 보낼지. 훅은 서버 메모리의
+        # 「보고 있는 화면」을 모르므로 여기서 알림 규칙 `external`로 판정해 돌려준다. 이 필드가 없거나(옛 서버) 서버에
+        # 닿지 못하면 훅은 예전처럼 보낸다. False일 때만 생략한다.
+        out["notify_external"] = await asyncio.to_thread(_external_notify_allowed, _deleg_session)
+    return out
+
+
+def _external_notify_allowed(session: Optional[str]) -> bool:
+    try:
+        import notify_rules
+        ok, why = notify_rules.decide("external", sessions=[session], connected=notify_rules.ws_notify_connected)
+        if not ok:
+            logger.info("ntfy 완료 알림(훅) 생략 — %s", why)
+        return ok
+    except Exception as e:  # noqa: BLE001 — 판정 실패는 보내는 쪽
+        logger.debug(f"알림 규칙 판정 실패(보냄): {type(e).__name__}")
+        return True
 
 
 # CLI 경로 기록 상태(pid → (pane, 시도 횟수, 끝남)). 같은 프로세스의 훅마다 프로세스 표를 다시 읽지 않는다.

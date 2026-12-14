@@ -53,7 +53,7 @@ def test_delegation_waiting_push_uses_aliases(aliased, monkeypatch, tmp_path):
     import delegation
     monkeypatch.setenv("VT_STATE_DIR", str(tmp_path))
     pushed = []
-    monkeypatch.setattr(delegation, "_push", lambda title, body: pushed.append(body))
+    monkeypatch.setattr(delegation, "_push", lambda title, body, **k: pushed.append(body))
     monkeypatch.setattr(delegation, "_flush", lambda did: None)
     monkeypatch.setattr(delegation, "_session_identity", lambda name: {"key": "c:1", "pane": "%2"})
     item = {"id": "d-9", "state": delegation.RUNNING, "child": {"key": "c:1", "name": "s-3f9a2c1d", "pane": "%2"},

@@ -42,3 +42,15 @@ def test_stop_event_reports_queue_scheduling(client):
     assert r.status_code == 200
     # 큐가 비어 있으면 예약하지 않는다 — 필드 자체는 항상 있어야 한다.
     assert "queue_scheduled" in r.json()
+
+
+def test_stop_reply_carries_external_rule(client, monkeypatch):
+    """stop 응답의 `notify_external` — agent_hook.sh가 이 값이 False일 때만 ntfy(tts_hook.sh)를 건너뛴다."""
+    monkeypatch.setattr("workspace.load", lambda: {"settings": {}})
+    r = client.post("/api/agent/event", json={"event": "stop", "payload": {"session_id": "t3"}})
+    assert r.json()["notify_external"] is True                 # 기본 — 항상 보냄(예전 동작)
+    monkeypatch.setattr("workspace.load", lambda: {"settings": {"notify.externalPush": False}})
+    r = client.post("/api/agent/event", json={"event": "stop", "payload": {"session_id": "t3"}})
+    assert r.json()["notify_external"] is False
+    r = client.post("/api/agent/event", json={"event": "pre", "payload": {"session_id": "t3"}})
+    assert "notify_external" not in r.json()                   # stop만

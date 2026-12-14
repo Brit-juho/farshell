@@ -175,9 +175,12 @@ class OutputWatcher:
             except Exception as e:
                 logger.warning(f"Notification callback error: {e}")
 
-        # 모바일 푸시 알림 (ntfy/Telegram) — 설정돼 있으면 병렬로 전송
+        # 모바일 푸시 알림 (ntfy/Telegram) — 설정돼 있으면 병렬로 전송. 켜기·생략 조건은 알림 규칙 `external`
+        # (`notify.externalPush`/`notify.externalSkip`, 기본 켜짐 · 항상 보냄 = 예전 동작)을 따른다.
         if notify.is_configured():
             try:
+                if not await asyncio.to_thread(self._external_allowed, session_id):
+                    return
                 push_msg = summary[:300] if summary else tr("세션이 idle 상태입니다")
                 await notify.send(
                     f"FarShell: {session_id[:8]}",
@@ -187,6 +190,27 @@ class OutputWatcher:
                 )
             except Exception as e:
                 logger.warning(f"Push 알림 실패: {e}")
+
+    @staticmethod
+    def _external_allowed(session_id: str) -> bool:
+        """ntfy/Telegram 완료 알림을 보낼지 — 알림 규칙 `external`. 판정 실패는 보내는 쪽."""
+        try:
+            import notify_rules
+            tmux_name = None
+            try:
+                from deps import session_store
+                info = session_store.get(session_id)
+                tmux_name = info.tmux_name if info else None
+            except Exception:  # noqa: BLE001 — 세션을 모르면 watching은 보낸다
+                pass
+            ok, why = notify_rules.decide("external", sessions=[tmux_name],
+                                          connected=notify_rules.ws_notify_connected)
+            if not ok:
+                logger.info("ntfy/Telegram 완료 알림 생략 — %s", why)
+            return ok
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"알림 규칙 판정 실패(보냄): {type(e).__name__}")
+            return True
 
     def set_enabled(self, session_id: str, enabled: bool) -> None:
         watcher = self._watchers.get(session_id)

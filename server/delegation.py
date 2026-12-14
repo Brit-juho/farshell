@@ -409,8 +409,23 @@ def _label(side: dict) -> str:
     return str(alias_of(name) or name).replace("[", "(").replace("]", ")")
 
 
-def _push(title: str, body: str) -> None:
+def _notify_names(*sides) -> list:
     try:
+        import notify_rules
+        return notify_rules.local_names(*sides)
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _push(title: str, body: str, sessions: tuple = ()) -> None:
+    """위임 푸시. 켜기·생략 조건은 알림 규칙 `delegate`(기본 켜짐 · 항상 보냄 = 예전 동작). sessions는 「보고 있는
+    세션」 판정에 쓰는 이 맥 세션 이름(부모·자식) — 다른 맥 세션은 넣지 않는다(notify_rules.local_names)."""
+    try:
+        import notify_rules
+        ok, why = notify_rules.decide("delegate", sessions=sessions, connected=notify_rules.ws_notify_connected)
+        if not ok:
+            logger.info("위임 푸시 생략 — %s", why)
+            return
         import push
         push.send(title, body, url="/")
     except Exception as e:  # noqa: BLE001 — 알림 실패가 위임을 막으면 안 된다
@@ -879,9 +894,11 @@ def spawn(caller, *, task: str, title: str = "", agent: str = "", cwd: str = "",
     tmux_target.send_to_tmux(ident["pane"], LAUNCH[agent])
     _audit("spawn", "ok", principal=remote.principal if remote is not None else _agent_id(parent_key), did=did,
            reason=f"{caller.name}->{child_name}", chars=len(task), sha8=_sha8(task))
+    _parent_side = {'name': caller.name, 'host': remote.host if remote is not None else ''}
     _push(tr("하위 세션을 만들었습니다"),
-          f"{_label({'name': caller.name, 'host': remote.host if remote is not None else ''})} → "
-          f"{_label({'name': child_name})}: {_one_line(task, 60)}")
+          f"{_label(_parent_side)} → "
+          f"{_label({'name': child_name})}: {_one_line(task, 60)}",
+          sessions=tuple(_notify_names(_parent_side, {'name': child_name})))
     if remote is not None:
         return {"delegation": did, "child": child_name, "agent": agent, "childKey": ident["key"], **({"identity_version": 2, "runtime_binding": identity_metadata["runtime_bindings"][ident["key"]]} if identity_metadata else {})}    # 이 호스트의 경로는 내보내지 않는다
     out = {"delegation": did, "child": child_name, "agent": agent, "cwd": start_dir}
@@ -1006,7 +1023,8 @@ def report(caller_key: str, outcome: str, summary: str) -> dict:
     _audit("report", "ok", principal=_agent_id(caller_key), did=did, reason=outcome, chars=len(summary),
            sha8=_sha8(summary))
     if not still_running:
-        _push(tr("위임한 작업이 모두 끝났습니다"), tr("{name}의 하위 세션 보고가 도착했습니다", name=_label(item['parent'])))
+        _push(tr("위임한 작업이 모두 끝났습니다"), tr("{name}의 하위 세션 보고가 도착했습니다", name=_label(item['parent'])),
+              sessions=tuple(_notify_names(item.get('parent'), item.get('child'))))
     return {"ok": True, "delegation": did}
 
 
@@ -1297,7 +1315,8 @@ def on_agent_event(session: Optional[str], status: Optional[str], payload: dict)
     # 승인 대기 푸시는 여기서 보내지 않는다 — 대기 진입 공통 진입점(waiting_push)이 이 위임 문구
     # (waiting_push_text)로 한 번 보낸다. 여기서도 보내면 같은 대기에 푸시가 두 번 갔다.
     if status != "waiting":
-        _push(tr("하위 세션이 보고 없이 멈췄습니다"), f"{_label(parent_side)} → {_label(child_side)}")
+        _push(tr("하위 세션이 보고 없이 멈췄습니다"), f"{_label(parent_side)} → {_label(child_side)}",
+              sessions=tuple(_notify_names(parent_side, child_side)))
 
 
 def waiting_push_text(session: Optional[str]) -> Optional[tuple[str, str]]:

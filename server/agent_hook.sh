@@ -23,11 +23,15 @@ fi
 
 # stdin 백업 — Stop 이벤트는 tts_hook.sh로도 전달해야 함
 TMPINPUT=$(mktemp "${TMPDIR:-/tmp}/fsh-hook.XXXXXX") || exit 0
-trap 'rm -f "$TMPINPUT"' EXIT
+TMPREPLY="$TMPINPUT.reply"
+trap 'rm -f "$TMPINPUT" "$TMPREPLY"' EXIT
 cat > "$TMPINPUT"
 
 # 서버에 이벤트 전송 (timeout 짧게 — 훅이 Claude를 막으면 안 됨)
-python3 - "$EVENT" "$TMPINPUT" "$SERVER" "$(dirname "$0")" "$AGENT" << 'PYEOF' || true
+# 표준 출력은 한 단어만: 서버가 stop 응답에 `notify_external: false`(알림 규칙 `external`이 생략)를 주면 `skip`.
+# 그 밖(옛 서버·서버 없음·실패)은 빈 값 — 예전처럼 ntfy를 보낸다. 출력은 파일로 받아 에이전트 쪽으로 새지 않는다
+# (heredoc을 $(...) 안에 두지 않는다 — macOS /bin/bash 3.2가 본문의 괄호·따옴표를 잘못 읽는다).
+python3 - "$EVENT" "$TMPINPUT" "$SERVER" "$(dirname "$0")" "$AGENT" > "$TMPREPLY" << 'PYEOF' || true
 import json, os, sys, time, urllib.error, urllib.parse, urllib.request
 
 # 이벤트를 받은 시각 — 서버가 늦게 도착한 이벤트를 버리는 기준(agent_status.on_event `ts`).
@@ -124,15 +128,21 @@ try:
             _port = urllib.parse.urlsplit(server).port
         except ValueError:
             _port = None
-        fsh_client.call("POST", "/api/agent/event", body=body, timeout=2, svc="hook", server=server,
-                        token=token, port=_port or os.environ.get("VT_PORT"), raise_for_status=True)
+        _status, _raw = fsh_client.call("POST", "/api/agent/event", body=body, timeout=2, svc="hook", server=server,
+                                        token=token, port=_port or os.environ.get("VT_PORT"), raise_for_status=True)
     else:
         headers = {"Content-Type": "application/json"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
         req = urllib.request.Request(f"{server}/api/agent/event", data=body, headers=headers)
-        urllib.request.urlopen(req, timeout=2)
+        with urllib.request.urlopen(req, timeout=2) as _resp:
+            _raw = _resp.read(65536)
     _clear_failure()
+    try:
+        if event == "stop" and json.loads(_raw or b"{}").get("notify_external") is False:
+            print("skip")
+    except Exception:
+        pass
 except urllib.error.HTTPError as e:
     # 401/403은 "서버가 안 떠 있다"와 다르다 — 설정이 틀렸다는 뜻이라 반드시 남긴다.
     _note_failure(f"HTTP {e.code} {e.reason}")
@@ -142,10 +152,12 @@ except urllib.error.URLError as e:
 except Exception as e:
     _note_failure(f"{type(e).__name__}: {e}")
 PYEOF
+NOTIFY_EXTERNAL=$(head -c 16 "$TMPREPLY" 2>/dev/null | tr -d '[:space:]')
 
 # 완료 음성은 상태 이벤트를 받은 서버가 세션 정책에 따라 처리한다.
 # 서버가 없으면 자동 OS 낭독으로 우회하지 않는다.
-if [ "$EVENT" = "stop" ] && [ -x "$(dirname "$0")/tts_hook.sh" ]; then
+# tts_hook.sh는 ntfy 완료 알림만 맡는다 — 알림 규칙 `external`이 생략이라고 했으면 부르지 않는다.
+if [ "$EVENT" = "stop" ] && [ "$NOTIFY_EXTERNAL" != "skip" ] && [ -x "$(dirname "$0")/tts_hook.sh" ]; then
     cat "$TMPINPUT" | "$(dirname "$0")/tts_hook.sh" "$AGENT" || true
 fi
 exit 0

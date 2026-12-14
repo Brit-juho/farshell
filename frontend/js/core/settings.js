@@ -36,6 +36,10 @@ const onOff = (v) => v !== 'off';
 
 // 푸시 알림 규칙의 생략 조건 값(아래 notify.*Skip). 서버 notify_rules.SKIP_MODES와 같아야 한다.
 const NOTIFY_SKIP = ['watching', 'never', 'connected'];
+// 알림 종류 → 기본 생략 조건. 서버 notify_rules.DEFAULTS와 같아야 한다(시험이 대조). 예전에 조건 없이 항상 보내던
+// 위임 · 큐 막힘 · ntfy/Telegram 완료는 'never'(알림을 잃지 않게). 키 12개를 이 표에서 만든다 — 초기 번들(core.js)
+// 300 KiB 계약에 여유가 거의 없어 키를 한 줄씩 적지 않는다.
+const NOTIFY_KINDS = { waiting: 'watching', done: 'watching', access: 'watching', delegate: 'never', queue: 'never', external: 'never' };
 
 export const SCHEMA = {
   // scope 없음 = 'global'(문서 §1: "기본은 global").
@@ -75,15 +79,14 @@ export const SCHEMA = {
   'voice.notifySuccessOnly':   { type: 'bool', def: true },
   'voice.notifyOnlyUnfocused': { type: 'bool', def: false },
   // 푸시 알림 규칙(설정 › 음성 및 알림 › 알림). 서버(notify_rules.py)가 같은 키를 workspace.json에서 읽고 값을 다시 검증한다
-  // (모르는 값은 켜짐 · watching). 종류: waiting 승인 대기 · done 작업 완료 · access 에이전트 접근 요청.
+  // (모르는 값은 켜짐 · 그 종류의 기본 조건). 키: `notify.<종류>Push` bool(기본 true) · `notify.<종류>Skip` enum(위 NOTIFY_KINDS).
+  // 종류: waiting 승인 대기 · done 작업 완료 · access 에이전트 접근 요청 · delegate 위임 · queue 큐 막힘 · external ntfy/Telegram 완료.
   // Skip: watching 그 세션을 보고 있는 화면이 있으면 생략 · never 항상 보냄 · connected 연결된 화면이 있으면 생략(예전 동작).
   // 푸시는 서버가 모든 구독 기기로 한꺼번에 보내므로 기기별이 아닌 전역이다.
-  'notify.waitingPush':     { type: 'bool', def: true },
-  'notify.waitingSkip':     { type: 'enum', def: 'watching', values: NOTIFY_SKIP },
-  'notify.donePush':        { type: 'bool', def: true },
-  'notify.doneSkip':        { type: 'enum', def: 'watching', values: NOTIFY_SKIP },
-  'notify.accessPush':      { type: 'bool', def: true },
-  'notify.accessSkip':      { type: 'enum', def: 'watching', values: NOTIFY_SKIP },
+  ...Object.fromEntries(Object.entries(NOTIFY_KINDS).flatMap(([k, def]) => [
+    [`notify.${k}Push`, { type: 'bool', def: true }],
+    [`notify.${k}Skip`, { type: 'enum', def, values: NOTIFY_SKIP }],
+  ])),
   // 녹음 중 처리(청크 업로드 경로만). 서버 voice_live.py가 녹음 시작에 같은 키를 workspace.json에서 읽는다.
   // autoStop: 말이 끝나고 1초 조용하면 자동 종료 — 말하는 중 끊길 수 있어 기본 off.
   // partialResults: 녹음 중 미리 보기 — 입력하지 않고 표시만 한다. 서버 STT를 더 쓴다(docs/ref/voice.md).

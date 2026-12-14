@@ -63,16 +63,26 @@ def pushed(monkeypatch):
 # --- 정규화 -----------------------------------------------------------------------
 
 
+# 기존 셋은 보고 있으면 생략, 예전에 조건 없이 항상 보내던 새 셋(위임·큐·ntfy)은 항상 보냄이 기본 — 알림을 잃지 않게.
+EXPECTED_DEFAULT = {"waiting": "watching", "done": "watching", "access": "watching",
+                    "delegate": "never", "queue": "never", "external": "never"}
+
+
+def test_kinds_are_the_six_known():
+    assert set(KINDS) == set(EXPECTED_DEFAULT)
+
+
 @pytest.mark.parametrize("kind", KINDS)
-def test_defaults_are_on_and_watching(kind):
-    assert notify_rules.normalize(kind, {}) == {"enabled": True, "skip": "watching"}
-    assert notify_rules.normalize(kind, None) == {"enabled": True, "skip": "watching"}
+def test_defaults_are_on_and_per_kind_skip(kind):
+    want = {"enabled": True, "skip": EXPECTED_DEFAULT[kind]}
+    assert notify_rules.normalize(kind, {}) == want
+    assert notify_rules.normalize(kind, None) == want
 
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_bad_values_fall_back_to_sending(kind):
     got = notify_rules.normalize(kind, {f"notify.{kind}Push": "no", f"notify.{kind}Skip": "sometimes"})
-    assert got == {"enabled": True, "skip": "watching"}      # 명시적 false만 끈다, 모르는 조건은 기본
+    assert got == {"enabled": True, "skip": EXPECTED_DEFAULT[kind]}   # 명시적 false만 끈다, 모르는 조건은 기본
 
 
 def test_read_failure_uses_defaults(monkeypatch):
@@ -80,6 +90,7 @@ def test_read_failure_uses_defaults(monkeypatch):
         raise OSError("disk")
     monkeypatch.setattr("workspace.load", boom)
     assert notify_rules.read("done") == {"enabled": True, "skip": "watching"}
+    assert notify_rules.read("external") == {"enabled": True, "skip": "never"}
 
 
 def test_unknown_kind_is_rejected():
@@ -290,3 +301,195 @@ def test_access_without_sessions_uses_any_screen(monkeypatch, pushed, quiet_even
     _watch("unrelated")
     asyncio.run(quiet_events.announce_view(generic, "b", kind="generic", legacy=False))
     assert len(pushed) == 1                 # 보고 있는 화면이 있으면 생략(세션 무관)
+
+
+# --- 새 종류: 기본은 예전 동작(항상 보냄) ---------------------------------------------------
+# 위임(delegation._push) · 큐 막힘(queue_runner._notify) · ntfy/Telegram 완료(output_watcher)는 예전에 조건 없이 보냈다.
+# 키가 없으면 보고 있어도 · 연결이 있어도 보내야 한다(알림을 잃지 않게).
+
+MODES = [
+    # (mode, 보고 있는 세션, /ws-notify 연결, 기대 발송 수). mode None = 키 없음(기본).
+    (None, "dev", True, 1),
+    ("off", None, False, 0),
+    ("watching", "dev", False, 0),
+    ("watching", "other", True, 1),
+    ("never", "dev", True, 1),
+    ("connected", None, True, 0),
+    ("connected", "dev", False, 1),
+]
+
+
+def _apply(monkeypatch, kind, mode, watched, connected):
+    if mode is None:
+        _settings(monkeypatch, {})
+    else:
+        _rule(monkeypatch, kind, mode)
+    if watched:
+        _watch(watched)
+    if connected:
+        deps.notify_clients.add(object())
+
+
+# ntfy/Telegram — 가짜 notify 모듈 함수로 보낸 것을 센다(실제 네트워크 없음).
+
+
+@pytest.fixture
+def ntfy(monkeypatch):
+    import notify
+    sent: list[tuple] = []
+    monkeypatch.setattr(notify, "is_configured", lambda: True)
+
+    async def fake_send(title, message, priority="default", tags=""):
+        sent.append((title, message))
+        return True
+    monkeypatch.setattr(notify, "send", fake_send)
+
+    class Info:
+        tmux_name = "dev"
+    monkeypatch.setattr(deps.session_store, "get", lambda sid: Info() if sid == "s1" else None)
+    return sent
+
+
+@pytest.mark.parametrize("mode,watched,connected,expect", MODES)
+def test_external_completion_follows_rule(mode, watched, connected, expect, monkeypatch, ntfy):
+    import output_watcher
+    _apply(monkeypatch, "external", mode, watched, connected)
+    w = output_watcher.OutputWatcher()
+    called = []
+
+    async def cb(sid, summary, audio):
+        called.append(sid)
+    w.on_notify(cb)
+    asyncio.run(w._send_notification("s1", "작업이 완료되었습니다. ok"))
+    assert len(ntfy) == expect
+    assert called == ["s1"]                  # 화면 콜백(on_task_complete)은 규칙과 무관하게 불린다
+
+
+def test_external_not_configured_sends_nothing(monkeypatch, ntfy):
+    import notify
+    import output_watcher
+    monkeypatch.setattr(notify, "is_configured", lambda: False)
+    _settings(monkeypatch, {})
+    asyncio.run(output_watcher.OutputWatcher()._send_notification("s1", "x"))
+    assert ntfy == []
+
+
+def test_external_unknown_session_sends_when_watching(monkeypatch, ntfy):
+    import output_watcher
+    _rule(monkeypatch, "external", "watching")
+    _watch("dev")
+    asyncio.run(output_watcher.OutputWatcher()._send_notification("gone", "x"))
+    assert len(ntfy) == 1
+
+
+def test_external_rule_does_not_touch_web_push_rule(monkeypatch, ntfy, pushed):
+    """ntfy를 끄는 것과 웹 푸시 작업 완료(`done`)는 서로 따로다."""
+    import output_watcher
+    _settings(monkeypatch, {"notify.externalPush": False})
+    asyncio.run(output_watcher.OutputWatcher()._send_notification("s1", "x"))
+    assert ntfy == []
+    monkeypatch.setattr(pty_routes.session_store, "get", deps.session_store.get)
+    asyncio.run(pty_routes.on_task_complete("s1", "x", b""))
+    assert len(pushed) == 1
+
+
+# 위임 — _push가 규칙을 보고, 호출 지점은 이 맥 세션(부모·자식)만 넘긴다.
+
+
+@pytest.mark.parametrize("mode,watched,connected,expect", MODES)
+def test_delegate_push_follows_rule(mode, watched, connected, expect, monkeypatch, pushed):
+    import delegation
+    _apply(monkeypatch, "delegate", mode, watched, connected)
+    delegation._push("t", "b", sessions=("dev", "child-1"))
+    assert len(pushed) == expect
+
+
+def test_delegate_watching_child_session_also_skips(monkeypatch, pushed):
+    import delegation
+    _rule(monkeypatch, "delegate", "watching")
+    _watch("child-1")
+    delegation._push("t", "b", sessions=("dev", "child-1"))
+    assert pushed == []
+
+
+def test_delegate_local_names_skip_other_macs():
+    assert notify_rules.local_names({"name": "dev", "host": ""}, {"name": "s-1", "host": "m5"}, None,
+                                    {"name": ""}, {"name": "kid"}) == ["dev", "kid"]
+
+
+def test_delegate_stopped_call_site_passes_local_sessions(monkeypatch, pushed, tmp_path):
+    """실제 호출 지점: 자식이 보고 없이 턴을 마침 → 「하위 세션이 보고 없이 멈췄습니다」."""
+    import delegation
+    monkeypatch.setenv("VT_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(delegation, "_flush", lambda did: None)
+    monkeypatch.setattr(delegation, "_session_identity", lambda name: {"key": "c:1", "pane": "%2"})
+    item = {"id": "d-9", "state": delegation.RUNNING, "child": {"key": "c:1", "name": "kid", "pane": "%2"},
+            "parent": {"key": "p:1", "name": "dev", "pane": "%1"}, "outbox": []}
+
+    def fresh():
+        with delegation._locked():
+            delegation._write({"items": [dict(item)], "spawns": []})
+    _rule(monkeypatch, "delegate", "watching")
+    _watch("dev")                            # 부모를 보고 있음 → 생략
+    fresh()
+    delegation.on_agent_event("kid", "done", {})
+    assert pushed == []
+    waiting_push._reset_for_tests()          # 아무도 안 봄 → 보냄
+    fresh()
+    delegation.on_agent_event("kid", "done", {})
+    assert len(pushed) == 1
+
+
+# 큐 막힘 — 대상 세션 · 원격(이름 없음) · 대상 없음(아무 화면).
+
+
+@pytest.mark.parametrize("mode,watched,connected,expect", MODES)
+def test_queue_push_follows_rule(mode, watched, connected, expect, monkeypatch, pushed):
+    import queue_runner
+    _apply(monkeypatch, "queue", mode, watched, connected)
+    queue_runner._notify("t", "b", {"target": {"session": "dev"}, "text": "x"})
+    assert len(pushed) == expect
+
+
+def test_queue_targets(monkeypatch, pushed):
+    import queue_runner
+    assert queue_runner._notify_target({"target": {"session": "dev"}}) == (["dev"], False)
+    assert queue_runner._notify_target({"target": {"session": "dev", "host": "m5"}}) == ([], False)
+    assert queue_runner._notify_target({"text": "x"}) == ([], True)
+    _rule(monkeypatch, "queue", "watching")
+    _watch("unrelated")
+    queue_runner._notify("t", "b", {"target": {"session": "dev", "host": "m5"}})
+    assert len(pushed) == 1                  # 원격 항목은 여기 화면과 무관 — 보냄
+    queue_runner._notify("t", "b", {"text": "x"})
+    assert len(pushed) == 1                  # 대상 없는 항목은 보고 있는 화면이 하나라도 있으면 생략
+
+
+def test_queue_exhausted_call_site(monkeypatch, pushed):
+    import queue_runner
+    _rule(monkeypatch, "queue", "watching")
+    _watch("dev")
+    queue_runner._notify_exhausted({"target": {"session": "dev"}, "text": "x", "blocked_reason": "r"})
+    assert pushed == []
+    _rule(monkeypatch, "queue", "never")
+    queue_runner._notify_exhausted({"target": {"session": "dev"}, "text": "x", "blocked_reason": "r"})
+    assert len(pushed) == 1
+
+
+def test_client_event_ntfy_is_outside_rules(monkeypatch):
+    """tmux 접속 알림(보안 통지)은 규칙과 무관하게 보낸다 — external을 꺼도."""
+    import notify
+    from routes import system as system_routes
+    sent = []
+
+    async def fake_send(title, message, priority="default", tags=""):
+        sent.append(title)
+        return True
+    monkeypatch.setattr(notify, "send", fake_send)
+    monkeypatch.setattr(notify, "is_configured", lambda: True)
+    _settings(monkeypatch, {"notify.externalPush": False})
+
+    class Req:
+        async def json(self):
+            return {"event": "attached", "session": "?"}
+    asyncio.run(system_routes.notify_client_event(Req()))
+    assert len(sent) == 1

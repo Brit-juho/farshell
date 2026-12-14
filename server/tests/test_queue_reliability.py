@@ -144,7 +144,7 @@ def test_retries_stop_after_max_attempts():
 
 def test_exhausted_item_triggers_notification(monkeypatch):
     notified = []
-    monkeypatch.setattr(queue_runner, "_notify", lambda t, b: notified.append(t))
+    monkeypatch.setattr(queue_runner, "_notify", lambda t, b, item=None: notified.append(t))
     monkeypatch.setattr(queue_runner, "_resolve_pane", lambda item: ("%1", "auto"))
     monkeypatch.setattr(queue_runner.tmux_target, "send_to_tmux", lambda p, t: False)
     queue_store.add("a")
