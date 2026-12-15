@@ -5707,7 +5707,7 @@ window.__VT_I18N = {
   "큐 막힘": "Queue blocked",
   "큐 항목을 여러 번 시도해도 넣지 못했거나 투입이 멈췄을 때 보냅니다.": "Sent when a queue item could not be delivered after several tries, or delivery got stuck.",
   "ntfy · Telegram 완료": "ntfy / Telegram task done",
-  "~/.vt.env에 ntfy나 Telegram을 설정했을 때만 그쪽으로 보냅니다. 에이전트 턴이 끝났을 때, 출력 감시를 켠 터미널이 조용해졌을 때, fsh run 작업이 끝났을 때 갑니다. 본문은 「작업 완료」 같은 짧은 문구뿐이고 터미널 출력·응답 내용은 싣지 않습니다.": "Sent there only when ntfy or Telegram is set up in ~/.vt.env: when an agent turn ends, when a terminal with output watching on goes quiet, and when an fsh run job finishes. The body is a short phrase such as \"Task done\"; terminal output and reply text are never included.",
+  "~/.vt.env에 ntfy나 Telegram을 설정했을 때만 그쪽으로 보냅니다. 출력 감시를 켠 터미널이 조용해졌을 때는 ntfy · Telegram 둘 다, 에이전트 턴이 끝났을 때와 fsh run 작업이 끝났을 때는 ntfy로만 갑니다. 본문은 「작업 완료」 같은 짧은 문구뿐이고 터미널 출력·응답 내용은 싣지 않습니다.": "Sent there only when ntfy or Telegram is set up in ~/.vt.env: to both when a terminal with output watching on goes quiet, and to ntfy only when an agent turn ends or an fsh run job finishes. The body is a short phrase such as \"Task done\"; terminal output and reply text are never included.",
   "위임 시작": "Delegation started",
   "큐 막힘 — 큐에서 확인하세요": "Queue blocked — check the queue",
   "큐 막힘 — 들어갔는지 확인 후 해제하세요": "Queue blocked — check whether it went in, then unblock it",
