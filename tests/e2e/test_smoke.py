@@ -4130,6 +4130,9 @@ def test_저장소_표식은_머리_우클릭으로_고르고_그_맥의_전역_
     made, ctx = [], None
     head = "#vt-wgrail section.vt-rg[aria-label='mark-repo'] .vt-rg-head"
     icon_of = "(sel) => { const e = document.querySelector(sel); return e && { html: e.innerHTML, color: e.style.color, bg: e.style.background }; }"
+    badge_of = """(sel) => { const e = document.querySelector(sel); if (!e) return null;
+      const cs = getComputedStyle(e), b = getComputedStyle(e, '::before');
+      return { bg: cs.backgroundColor, color: cs.color, dot: b.content, dotBg: b.backgroundColor }; }"""
     try:
         r = _api(base, token, "POST", "/api/tmux/create", {"name": "mark-a", "cwd": str(repo)})
         made.append(r["id"])
@@ -4162,6 +4165,10 @@ def test_저장소_표식은_머리_우클릭으로_고르고_그_맥의_전역_
         page.wait_for_selector(".vt-mark-pick", state="detached", timeout=5000)
         after = page.evaluate(icon_of, head + " .vt-rg-ic")
         assert "16 18 22 12 16 6" in after["html"] and "--color-term-blue" in after["color"], after
+        # 2026-12 실행 중 세션이 있는 저장소는 머리의 세션 수가 초록 배지(점 + 수)로 보인다.
+        lb = page.evaluate(badge_of, head + " .vt-rg-live")
+        assert lb and lb["bg"] not in ("", "transparent", "rgba(0, 0, 0, 0)") and lb["dot"] == '""', lb
+        _dfx_shot(page, "repo-live-badge-desktop")
         saved = _api(base, token, "GET", "/api/workspace")["settings"].get("rail.repoMarks")
         assert json.loads(saved) == {"marks": {pid: {"icon": "code", "color": "blue"}}}, saved
         # 폰(같은 맥의 다른 기기)도 같은 표식 — 그리고 꾹 눌러 바꾼다.
@@ -4172,6 +4179,9 @@ def test_저장소_표식은_머리_우클릭으로_고르고_그_맥의_전역_
         pg.wait_for_selector(fhead, timeout=20000)
         m = pg.evaluate(icon_of, fhead + " .vt-fleet-repo-ic")
         assert "16 18 22 12 16 6" in m["html"] and "--color-term-blue" in m["color"], m
+        fb = pg.evaluate(badge_of, fhead + " .vt-fleet-repo-n")
+        assert fb and fb["bg"] not in ("", "transparent", "rgba(0, 0, 0, 0)") and fb["dot"] == '""', fb
+        _dfx_shot(pg, "repo-live-badge-390")
         pg.evaluate("""(sel) => { const h = document.querySelector(sel).querySelector('.vt-fleet-repo-name');
           const r = h.getBoundingClientRect();
           h.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch', clientX: r.left + 4, clientY: r.top + 4 })); }""", fhead)

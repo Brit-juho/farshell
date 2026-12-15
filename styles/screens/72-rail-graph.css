@@ -43,6 +43,13 @@
 :is(#vt-wgrail, .vt-rg-scope) .vt-rg-name.untitled { color:var(--color-sub); font-weight:var(--weight-normal); }
 :is(#vt-wgrail, .vt-rg-scope) .vt-rg-tm { flex:none; font:var(--fs-xs) var(--font-mono); color:var(--color-muted); white-space:nowrap; }
 :is(#vt-wgrail, .vt-rg-scope) .vt-rg-live { display:inline-flex; align-items:center; gap:4px; }
+/* 2026-12 실행 중 세션이 있는 저장소를 한눈에 — 머리의 세션 수를 「실행 중」 초록 배지(점 + 수)로. 없는 저장소는 그대로. */
+:is(#vt-wgrail, .vt-rg-scope) .vt-rg-head .vt-rg-live {
+  height:16px; padding:0 6px 0 5px; border-radius:999px; font-weight:var(--weight-semibold);
+  color:var(--color-st-working); background:color-mix(in srgb, var(--color-st-working) 16%, transparent);
+}
+:is(#vt-wgrail, .vt-rg-scope) .vt-rg-head .vt-rg-live::before { content:""; flex:none; width:5px; height:5px; border-radius:50%; background:currentColor; }
+:is(#vt-wgrail, .vt-rg-scope) .vt-rg-head .vt-rg-live-sep { color:var(--color-muted); font-weight:400; }
 :is(#vt-wgrail, .vt-rg-scope) .vt-rg-live-w { color:var(--color-st-waiting); font-weight:var(--weight-semibold); }
 :is(#vt-wgrail, .vt-rg-scope) .vt-rg-tm.ui { font-family:var(--font-ui); }
 :is(#vt-wgrail, .vt-rg-scope) .vt-rg-tm.c-waiting { color:var(--color-st-waiting); font-weight:var(--weight-semibold); }
@@ -231,7 +238,13 @@
 #vt-fleet .vt-fleet-repo-branch { flex:0 0 auto; max-width:55%; min-width:0; display:inline-flex; align-items:center; gap:3px; font:var(--fs-xs) var(--font-mono); color:var(--color-muted); }
 #vt-fleet .vt-fleet-repo-branch > span:first-child { display:flex; flex:none; }
 #vt-fleet .vt-fleet-repo-bn { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-#vt-fleet .vt-fleet-repo-n { font:var(--fs-xs) var(--font-mono); color:var(--color-muted); }
+/* 실행 중 세션 수 — 레일 머리와 같은 초록 배지(점 + 수). */
+#vt-fleet .vt-fleet-repo-n {
+  flex:none; display:inline-flex; align-items:center; gap:4px; height:18px; padding:0 7px 0 6px; border-radius:999px;
+  font:var(--weight-semibold) var(--fs-xs) var(--font-mono);
+  color:var(--color-st-working); background:color-mix(in srgb, var(--color-st-working) 16%, transparent);
+}
+#vt-fleet .vt-fleet-repo-n::before { content:""; flex:none; width:5px; height:5px; border-radius:50%; background:currentColor; }
 #vt-fleet .vt-fleet-repo-new { flex:none; width:44px; height:44px; margin:-6px -8px -6px 0; color:var(--color-sub); }
 #vt-fleet .vt-tile-grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
 #vt-fleet .vt-tile-sp { flex:1; min-width:4px; }
