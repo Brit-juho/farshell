@@ -129,6 +129,21 @@ async def create_worktree(request: Request):
     return result
 
 
+@router.post("/api/worktrees/prune")
+async def prune_worktrees(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    repo = body.get("repo") if isinstance(body, dict) else None
+    try:
+        result = await asyncio.to_thread(worktree.prune_worktrees, repo)
+    except worktree.WorktreeError as e:
+        return JSONResponse(e.payload, status_code=e.status)
+    await _broadcast_worktrees_changed()
+    return result
+
+
 @router.delete("/api/worktrees/{wt_id}")
 async def delete_worktree(wt_id: str, request: Request):
     try:

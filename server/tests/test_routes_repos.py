@@ -74,3 +74,15 @@ def test_empty_worktree_list_yields_empty_repos(monkeypatch, tmp_path):
     data = asyncio.run(repos_routes.list_repos())
     assert data["repos"] == []
     assert data["hiddenCount"] == 0
+
+
+def test_repo_carries_prunable_count_from_its_main_entry(monkeypatch, tmp_path):
+    monkeypatch.setenv("VT_STATE_DIR", str(tmp_path / "state"))
+    main = _wt("m1", "/repos/a", "/repos/a", True, repo_name="a")
+    main["prunable"] = 3
+    items = [main, _wt("w1", "/repos/a", "/repos/a-x", False, repo_name="a"), _wt("m2", "/repos/b", "/repos/b", True, repo_name="b")]
+    monkeypatch.setattr(worktree, "list_worktrees", lambda: items)
+    monkeypatch.setattr(worktree, "last_scan_truncated", lambda: False)
+    monkeypatch.setattr(fsguard, "get_roots", lambda: [])
+    data = asyncio.run(repos_routes.list_repos())
+    assert [r["prunable"] for r in data["repos"]] == [3, 0]

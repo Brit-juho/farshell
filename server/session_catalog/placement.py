@@ -257,10 +257,16 @@ def place_conversations(now=None, limit=BATCH, budget=BUDGET) -> int:
         rows = [dict(r) for r in db.execute(
             "SELECT id,provider,cwd,created,updated,detail,parent_native_id FROM conversations"
             " WHERE placement IS NULL AND deleted IS NULL ORDER BY updated DESC LIMIT ?", (limit,))]
+        if not rows:
+            return 0
         known = [(r['path'], r['id'], r['kind']) for r in db.execute(
             "SELECT w.path,w.id,p.kind FROM workspaces w JOIN projects p ON p.id=w.project_id")]
-    if not rows:
-        return 0
+        # 워크트리는 작업 공간 행을 두지 않는다(본 체크아웃으로 모인다) — 지워진 워크트리 폴더는 그 폴더에서 이미 놓인 대화의
+        # 실행 폴더로 저장소를 찾는다(따로 쌓는 기록 없이, 대화가 원래 가진 cwd만 쓴다).
+        known += [(r['cwd'], r['workspace_id'], r['kind']) for r in db.execute(
+            "SELECT c.cwd,MAX(c.workspace_id) AS workspace_id,p.kind FROM conversations c JOIN workspaces w ON w.id=c.workspace_id"
+            " JOIN projects p ON p.id=w.project_id WHERE c.placement='placed' AND p.kind='git' AND c.cwd LIKE '/%'"
+            " GROUP BY c.cwd")]
     deadline = time.monotonic() + budget
     cache: dict = {}
     decided = []

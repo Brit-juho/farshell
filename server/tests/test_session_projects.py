@@ -108,19 +108,19 @@ def test_a_linked_worktree_goes_to_its_main_repository(catalog):
     assert r["name"] == "proj" and r["path"] == str(repo.resolve())
 
 
-def test_a_deleted_worktree_folder_finds_its_repository_through_the_recorded_workspace(catalog):
+def test_a_deleted_worktree_folder_finds_its_repository_through_conversations_placed_there(catalog):
     repo = _repo(catalog / "proj")
     wt = catalog / "proj-wt"
     _git(repo, "worktree", "add", "-q", "-b", "fix", str(wt))
     first = conv(cwd=wt / "src")
     (wt / "src").mkdir()
-    place()                                  # 옛 작업 트리가 기록에 남는다
+    place()                                  # 워크트리 행은 없다 — 그 폴더에서 놓인 대화의 cwd가 남는다
     _git(repo, "worktree", "remove", "--force", str(wt))
     later = conv(cwd=wt / "src")
     lost = conv(cwd=catalog / "never-existed")
     place()
     assert row(first)["name"] == "proj"
-    assert row(later)["name"] == "proj", "지운 워크트리 아래 폴더 → 기록의 옛 작업 트리 → 본 저장소"
+    assert row(later)["name"] == "proj", "지운 워크트리 아래 폴더 → 거기서 놓인 대화 → 본 저장소"
     assert row(lost)["placement"] == "skip:gone"
 
 

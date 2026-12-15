@@ -552,3 +552,42 @@ def test_change_count_main_repo_unaffected(tmp_path):
     other.mkdir()
     (repo / "node_modules").symlink_to(other)
     assert _changed_counts(repo.resolve()) == (1, 1)
+
+
+def test_external_worktree_is_not_owned_and_missing_folder_is_prunable(tmp_path):
+    """저장소 시트가 외부 워크트리를 접고 폴더 없는 등록을 정리하는 근거 — `owned`와 메인 항목의 `prunable`."""
+    import shutil
+    repo = _init_repo(tmp_path / "repo-ext")
+    made = worktree.create_worktree({
+        "repo": str(repo), "base": "main", "name": "mine", "branch": "feat/mine",
+        "ports": {"enabled": False}, "nodeModules": "none", "env": "none", "agent": None,
+    })["worktree"]
+    outside = tmp_path / "repo-ext-outside"
+    gone = tmp_path / "repo-ext-gone"
+    _git(["worktree", "add", "-q", "-b", "outside", str(outside)], repo)
+    _git(["worktree", "add", "-q", "-b", "gone", str(gone)], repo)
+    shutil.rmtree(gone)
+
+    items = [w for w in worktree.list_worktrees(force=True) if pathlib.Path(w["repo"]) == repo.resolve()]
+    by_path = {pathlib.Path(w["path"]): w for w in items}
+    main = by_path[repo.resolve()]
+    assert main["owned"] is True and main["prunable"] == 1
+    assert by_path[pathlib.Path(made["path"])]["owned"] is True
+    assert by_path[outside.resolve()]["owned"] is False
+    assert gone.resolve() not in by_path
+
+    assert worktree.prune_worktrees(str(repo.resolve())) == {"ok": True, "pruned": 1}
+    main = next(w for w in worktree.list_worktrees(force=True) if w["isMain"] and pathlib.Path(w["repo"]) == repo.resolve())
+    assert main["prunable"] == 0
+    assert outside.is_dir()                          # 폴더가 있는 워크트리는 그대로
+
+
+def test_prune_refuses_a_path_that_is_not_a_listed_main_repo(tmp_path):
+    repo = _init_repo(tmp_path / "repo-prune")
+    with pytest.raises(worktree.WorktreeError) as e:
+        worktree.prune_worktrees(str(tmp_path / "elsewhere"))
+    assert e.value.status == 404
+    with pytest.raises(worktree.WorktreeError) as e:
+        worktree.prune_worktrees("")
+    assert e.value.status == 400
+    assert worktree.prune_worktrees(str(repo.resolve()))["ok"] is True

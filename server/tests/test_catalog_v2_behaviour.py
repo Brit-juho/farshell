@@ -460,9 +460,11 @@ def test_a_cli_session_stays_in_the_repository_it_was_launched_from(catalog, tmp
     hook["cwd"] = str(other)                         # AI가 다른 저장소로 cd
     _reconcile(_item("$1:1", "w", str(repo)))
     assert tuple(_placement(catalog, "w")) == ("checkout", "git", "farshell")
-    hook["cwd"] = str(lane)                          # 같은 저장소의 워크트리 — 갈래는 따른다
+    hook["cwd"] = str(lane)                          # 같은 저장소의 워크트리 — 작업 공간 행은 본 체크아웃 하나뿐이다
     _reconcile(_item("$1:1", "w", str(repo)))
-    assert tuple(_placement(catalog, "w")) == ("worktree", "git", "farshell")
+    assert tuple(_placement(catalog, "w")) == ("checkout", "git", "farshell")
+    with catalog.database() as db:
+        assert db.execute("SELECT count(*) FROM workspaces WHERE kind='worktree'").fetchone()[0] == 0
     hook["cwd"] = "/nonexistent/place"               # 지금 위치를 못 읽음 — 실행 저장소에 둔다
     _reconcile(_item("$1:1", "w", str(repo)))
     assert _placement(catalog, "w")["name"] == "farshell"
@@ -488,3 +490,26 @@ def test_a_stale_running_operation_does_not_hold_an_alias(catalog):
     with database() as con:
         assert alias_key("old") in live_alias_keys(con)     # 방금 시작한 작업은 그 세션이 막 만들어지는 중이다
         assert unique_alias(con, "old") == "old-1"
+
+
+def test_worktree_folders_never_get_workspace_rows_and_old_rows_fold_into_the_main_checkout(catalog, tmp_path, monkeypatch):
+    """워크트리는 저장소 하위 개념이다 — 작업 공간 행을 만들지 않고, 예전에 쌓인 worktree 행은 본 체크아웃으로 접는다(대화는 보존)."""
+    import subprocess
+    from session_catalog import inventory
+    home = tmp_path / "home"
+    repo = _git_repo(home / "farshell")
+    subprocess.run(["git", "-c", "user.email=a@acme", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "x"], cwd=repo, check=True)
+    lane = home / "farshell-lane"
+    subprocess.run(["git", "worktree", "add", "-q", "-b", "lane", str(lane)], cwd=repo, check=True)
+    placement = inventory.inspect_workspace(str(lane))
+    assert placement["kind"] == "checkout" and placement["path"] == str(repo.resolve())
+    with catalog.database(write=True) as db:
+        main = inventory.workspace(db, inventory.inspect_workspace(str(repo)))
+        project = db.execute("SELECT project_id FROM workspaces WHERE id=?", (main,)).fetchone()[0]
+        db.execute("INSERT INTO workspaces(id,project_id,path,kind,incarnation) VALUES('old1',?,?, 'worktree','1')", (project, str(lane)))
+        db.execute("INSERT INTO workspaces(id,project_id,path,kind,incarnation) VALUES('old2',?,?, 'worktree','2')", (project, str(lane) + "x"))
+        db.execute("INSERT INTO sessions(id,host,workspace_id,title,origin,created,updated) VALUES('s1','h','old1','t','o',1,1)")
+        assert inventory.fold_worktree_workspaces(db) == 2
+        assert db.execute("SELECT count(*) FROM workspaces WHERE kind='worktree'").fetchone()[0] == 0
+        assert db.execute("SELECT workspace_id FROM sessions WHERE id='s1'").fetchone()[0] == main
+        assert inventory.fold_worktree_workspaces(db) == 0

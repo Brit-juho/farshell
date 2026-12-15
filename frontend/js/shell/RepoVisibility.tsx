@@ -39,6 +39,8 @@ interface WorktreeItem {
   repoName: string;
   branch: string;
   isMain: boolean;
+  /** FarShell이 만든 워크트리(서버 판정). 없으면(옛 서버) 만든 것으로 본다. */
+  owned?: boolean;
   path: string;
   sessions: string[];
 }
@@ -50,6 +52,8 @@ interface RepoGroup {
   name: string;
   hidden: boolean;
   worktrees: WorktreeItem[];
+  /** 폴더가 지워졌는데 git 등록만 남은 워크트리 수(`git worktree prune` 대상). */
+  prunable?: number;
   /** 저장소 2차 — 목록의 저장소(CLI를 켠 곳)면 그 id. 숨김·제거를 이 id로 한다. */
   projectId?: string;
   kind?: string;
@@ -100,6 +104,8 @@ export function RepoVisibility(props: Props) {
   // "+ 워크트리" — 이 값이 있으면 WorktreeDialog가 그 저장소를 기본값으로
   // 띄운다. Rail.tsx가 예전에 하던 "기본 저장소 추측"을 여기서는 안 한다 —
   // 사용자가 이미 어느 저장소 카드에서 눌렀는지로 정해진다.
+  // 외부 워크트리(FarShell 밖에서 만든 것)를 펼친 저장소(path). 기본은 접힘 — 저장소 목록이 워크트리로 넘치지 않게.
+  const [openExternal, setOpenExternal] = createSignal<Record<string, boolean>>({});
   const [wtDialogRepo, setWtDialogRepo] = createSignal<{ path: string } | null>(null);
   // 저장소 표식(레일·폰 머리 아이콘) — 그 맥의 전역 설정(repo-marks.ts). 목록의 저장소(projectId)만 고를 수 있다.
   const { prefs, set: setPref } = createRailPrefs();
@@ -121,6 +127,7 @@ export function RepoVisibility(props: Props) {
           const repo = scanned.get(p.path);
           return {
             id: p.id, projectId: p.id, kind: p.kind, host: 'local', path: p.path, name: p.name, hidden: Number(p.hidden) !== 0,
+            prunable: repo?.prunable || 0,
             worktrees: repo?.worktrees?.length ? repo.worktrees
               : [{ id: '', repo: p.path, repoName: p.name, branch: p.branch || '', isMain: true, path: p.path, sessions: [] }],
           };
@@ -242,6 +249,23 @@ export function RepoVisibility(props: Props) {
     }
   };
 
+  // 폴더가 지워진 워크트리의 git 등록 정리(`git worktree prune`). 폴더가 남은 워크트리는 git이 건드리지 않는다.
+  const pruneRepo = async (group: RepoGroup) => {
+    setBusyRepo((b) => ({ ...b, [group.path]: true }));
+    try {
+      await props.deps.vtFetch('/api/worktrees/prune', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ repo: group.path }),
+      });
+      setErrorMsg(null);
+      await load();
+      props.onChanged();
+    } catch (e: any) {
+      setErrorMsg(e?.data?.error || e?.message || t('정리에 실패했습니다'));
+    } finally {
+      setBusyRepo((b) => { const n = { ...b }; delete n[group.path]; return n; });
+    }
+  };
+
   const onWorktreeCreated = async (result: any) => {
     setWtDialogRepo(null);
     const tmuxName = result?.opened?.tmux_session || null;
@@ -305,95 +329,97 @@ export function RepoVisibility(props: Props) {
                 대부분 저장소는 워크트리가 본체 하나뿐이라 그 계층이 거의
                 항상 워크트리 목록과 같았다. 이제 워크트리가 곧 카드이고,
                 본체 카드가 저장소 표시 체크박스를 겸한다. */}
+            {/* 워크트리는 저장소의 하위 개념이다 — 저장소마다 카드 하나, 그 안에 워크트리를 한 줄씩. FarShell이 만든 워크트리와
+                세션이 열린 워크트리만 기본으로 보이고, 밖에서 만든 워크트리는 「외부 워크트리 N개」로 접어 둔다. */}
             <div class="vt-repovis-list">
               <For each={groups()}>
-                {(group) => (
-                  <For each={group.worktrees}>
-                    {(wt) => (
-                      <div class="vt-repovis-wt" classList={{ off: !!group.hidden }}>
-                        <div class="vt-repovis-wt-head">
-                          <Show when={wt.isMain}>
-                            <input
-                              type="checkbox"
-                              checked={!group.hidden}
-                              disabled={!!busyRepo()[group.path]}
-                              aria-label={t('{name} 표시', { name: group.name })}
-                              onChange={() => toggleHidden(group)}
-                            />
-                          </Show>
-                          <Show when={wt.isMain && group.projectId}>
-                            <button type="button" class="vt-icon-btn sm vt-repovis-mark"
-                              style={markStyle(markOf(prefs().marks, group.projectId))}
-                              aria-label={t('{name} 표식 바꾸기', { name: group.name })} data-tip={t('{name} 표식 바꾸기', { name: group.name })}
-                              onClick={(e) => {
-                                const r = e.currentTarget.getBoundingClientRect();
-                                setMarkMenu({ x: r.left, y: r.bottom + 2, id: group.projectId!, name: group.name });
-                              }}
-                              innerHTML={markIconHtml(markOf(prefs().marks, group.projectId)?.icon || 'folder', 14, 2)} />
-                          </Show>
-                          <span class="vt-repovis-wt-branch">{wt.isMain ? group.name : wt.branch}</span>
-                          {/* 부가 워크트리는 소속 저장소를 이름표로(본체는 이름 자체가
-                              저장소 이름이라 필요 없다). */}
-                          <Show when={!wt.isMain}>
-                            <span class="vt-repovis-wt-repo">{group.name}</span>
-                          </Show>
-                          <Show when={wt.isMain}>
-                            <span class="vt-repovis-path" data-tip={group.path}>{shortenPath(group.path, roots())}</span>
-                          </Show>
+                {(group) => {
+                  const main = () => group.worktrees.find((w) => w.isMain) || group.worktrees[0];
+                  const linked = () => group.worktrees.filter((w) => !w.isMain);
+                  const shown = () => linked().filter((w) => w.owned !== false || w.sessions.length > 0);
+                  const external = () => linked().filter((w) => w.owned === false && w.sessions.length === 0);
+                  const sessionChips = (wt: WorktreeItem) => (
+                    <Show when={wt.sessions.length > 0}>
+                      <span class="vt-repovis-sessions">
+                        <For each={wt.sessions}>
+                          {(name) => (
+                            <button type="button" class="vt-repovis-session" onClick={() => openSession(name, wt.id)}>{name}</button>
+                          )}
+                        </For>
+                      </span>
+                    </Show>
+                  );
+                  const wtRow = (wt: WorktreeItem) => (
+                    <div class="vt-repovis-wtrow">
+                      <span class="vt-repovis-wt-branch" data-tip={wt.path}>{wt.branch || t('(분리된 HEAD)')}</span>
+                      {sessionChips(wt)}
+                      <span class="vt-repovis-wtrow-actions">
+                        <button type="button" class="vt-btn sm quiet" disabled={!!busyWt()[wt.id]} onClick={() => newSessionIn(wt)}>+ {t('새 세션')}</button>
+                        <button type="button" class="vt-btn sm quiet danger" disabled={!!busyWt()[wt.id]} onClick={() => removeWorktree(wt)}>{t('삭제')}</button>
+                      </span>
+                    </div>
+                  );
+                  return (
+                    <div class="vt-repovis-wt" classList={{ off: !!group.hidden }}>
+                      <div class="vt-repovis-wt-head">
+                        <input
+                          type="checkbox"
+                          checked={!group.hidden}
+                          disabled={!!busyRepo()[group.path]}
+                          aria-label={t('{name} 표시', { name: group.name })}
+                          onChange={() => toggleHidden(group)}
+                        />
+                        <Show when={group.projectId}>
+                          <button type="button" class="vt-icon-btn sm vt-repovis-mark"
+                            style={markStyle(markOf(prefs().marks, group.projectId))}
+                            aria-label={t('{name} 표식 바꾸기', { name: group.name })} data-tip={t('{name} 표식 바꾸기', { name: group.name })}
+                            onClick={(e) => {
+                              const r = e.currentTarget.getBoundingClientRect();
+                              setMarkMenu({ x: r.left, y: r.bottom + 2, id: group.projectId!, name: group.name });
+                            }}
+                            innerHTML={markIconHtml(markOf(prefs().marks, group.projectId)?.icon || 'folder', 14, 2)} />
+                        </Show>
+                        <span class="vt-repovis-wt-branch">{group.name}</span>
+                        <span class="vt-repovis-path" data-tip={group.path}>{shortenPath(group.path, roots())}</span>
+                        <button type="button" class="vt-btn sm quiet" disabled={!!busyWt()[main().id]} onClick={() => newSessionIn(main())}>+ {t('새 세션')}</button>
+                        <Show when={group.kind !== 'directory'}>
+                          <button type="button" class="vt-btn sm quiet vt-repovis-add-wt" onClick={() => setWtDialogRepo({ path: group.path })}>+ {t('워크트리')}</button>
+                        </Show>
+                        <Show when={group.projectId}>
                           <button
                             type="button"
-                            class="vt-btn sm quiet"
-                            disabled={!!busyWt()[wt.id]}
-                            onClick={() => newSessionIn(wt)}
-                          >+ {t('새 세션')}</button>
-                          {/* 30-worktree.md §3: 메인 워크트리는 삭제할 수 없다
-                              (서버도 400으로 거절한다) — 메뉴에 애초에 안 띄운다.
-                              대신 "+ 워크트리"(그 저장소에 새로 만들기)는 본체
-                              카드에만 둔다 — 어느 저장소에 만들지는 본체 카드
-                              하나로 충분히 정해진다. */}
-                          <Show when={!wt.isMain}>
-                            <button
-                              type="button"
-                              class="vt-btn sm quiet danger"
-                              disabled={!!busyWt()[wt.id]}
-                              onClick={() => removeWorktree(wt)}
-                            >{t('삭제')}</button>
-                          </Show>
-                          <Show when={wt.isMain && group.kind !== 'directory'}>
-                            <button
-                              type="button"
-                              class="vt-btn sm quiet vt-repovis-add-wt"
-                              onClick={() => setWtDialogRepo({ path: group.path })}
-                            >+ {t('워크트리')}</button>
-                          </Show>
-                          <Show when={wt.isMain && group.projectId}>
-                            <button
-                              type="button"
-                              class="vt-btn sm quiet danger"
-                              disabled={!!busyRepo()[group.path]}
-                              aria-label={t('{name} 제거', { name: group.name })}
-                              onClick={() => { void removeProject(group); }}
-                            >{t('제거')}</button>
-                          </Show>
-                        </div>
-                        <Show
-                          when={wt.sessions.length > 0}
-                          fallback={<div class="vt-repovis-wt-empty">{t('세션 없음')}</div>}
-                        >
-                          <div class="vt-repovis-sessions">
-                            <For each={wt.sessions}>
-                              {(name) => (
-                                <button type="button" class="vt-repovis-session" onClick={() => openSession(name, wt.id)}>
-                                  {name}
-                                </button>
-                              )}
-                            </For>
-                          </div>
+                            class="vt-btn sm quiet danger"
+                            disabled={!!busyRepo()[group.path]}
+                            aria-label={t('{name} 제거', { name: group.name })}
+                            onClick={() => { void removeProject(group); }}
+                          >{t('제거')}</button>
                         </Show>
                       </div>
-                    )}
-                  </For>
-                )}
+                      {sessionChips(main())}
+                      <Show when={shown().length > 0 || external().length > 0 || (group.prunable || 0) > 0}>
+                        <div class="vt-repovis-wtlist">
+                          <For each={shown()}>{(wt) => wtRow(wt)}</For>
+                          <Show when={external().length > 0}>
+                            <button type="button" class="vt-btn sm quiet vt-repovis-more" aria-expanded={!!openExternal()[group.path]}
+                              onClick={() => setOpenExternal((m) => ({ ...m, [group.path]: !m[group.path] }))}>
+                              {openExternal()[group.path] ? t('외부 워크트리 접기') : t('외부 워크트리 {n}개', { n: external().length })}
+                            </button>
+                            <Show when={openExternal()[group.path]}>
+                              <For each={external()}>{(wt) => wtRow(wt)}</For>
+                            </Show>
+                          </Show>
+                          <Show when={(group.prunable || 0) > 0}>
+                            <button type="button" class="vt-btn sm quiet vt-repovis-more" disabled={!!busyRepo()[group.path]}
+                              data-tip={t('폴더가 지워진 워크트리의 git 등록만 지웁니다(git worktree prune)')}
+                              onClick={() => { void pruneRepo(group); }}>
+                              {t('폴더 없는 워크트리 {n}개 정리', { n: group.prunable || 0 })}
+                            </button>
+                          </Show>
+                        </div>
+                      </Show>
+                    </div>
+                  );
+                }}
               </For>
             </div>
           </div>

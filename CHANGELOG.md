@@ -16,6 +16,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 - Settings → Voice and notifications → Notifications → "Push notification rules": turn the waiting-for-approval, task-done and access-request pushes on or off and choose when each is skipped — while you are viewing that session (default), never, or while any screen is connected (the old behavior). Task-done and access-request pushes now follow the same "viewing that session" rule as waiting-for-approval by default, so a hidden tab no longer blocks them.
 
+### Changed
+
+- Worktrees are part of their repository, not places of their own. The session catalog no longer records a workspace row per linked worktree (sessions and conversations there sit on the main checkout), and the rows older versions piled up — one per worktree ever seen, never cleaned — are folded into the main checkout and removed on the next discovery pass. Conversations, sessions and their history are kept.
+- Repository management sheet: one card per repository with its worktrees as indented rows inside it (no more 「세션 없음」 cards per worktree). Worktrees made outside FarShell fold into an 「외부 워크트리 N개」 (external worktrees) toggle, and registrations whose folder is gone are no longer listed — a 「폴더 없는 워크트리 N개 정리」 button runs `git worktree prune` (`POST /api/worktrees/prune`).
 - The same push notification rules now also cover delegation pushes (child session created, all reports in, child stopped without reporting), queue-blocked pushes and the ntfy/Telegram task-done notices (the agent stop hook's ntfy forward and the output-idle notice). These three keep their old behavior by default (always sent); the tmux client-attach notice, the `fsh run` done notice and test sends stay outside the rules.
 
 ### Fixed
