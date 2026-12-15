@@ -657,7 +657,7 @@ async def agent_event(request: Request):
     out = {"ok": True, "state": public_state, "queue_scheduled": queued, "resolved_by": how,
            "identity": verdict}
     if event == "stop":
-        # ntfy/Telegram 완료 알림(server/tts_hook.sh — agent_hook.sh가 stop 뒤에 부른다)을 보낼지. 훅은 서버 메모리의
+        # ntfy 완료 알림(server/tts_hook.sh — ntfy만 보낸다. agent_hook.sh가 stop 뒤에 부른다)을 보낼지. 훅은 서버 메모리의
         # 「보고 있는 화면」을 모르므로 여기서 알림 규칙 `external`로 판정해 돌려준다. 이 필드가 없거나(옛 서버) 서버에
         # 닿지 못하면 훅은 예전처럼 보낸다. False일 때만 생략한다.
         out["notify_external"] = await asyncio.to_thread(_external_notify_allowed, _deleg_session)
