@@ -2,7 +2,8 @@
 
 종류: `waiting`(승인 대기 — waiting_push.py) · `done`(작업 완료 — routes/pty.py) · `access`(에이전트 접근 요청 —
 routes/agent_share.py) · `delegate`(위임: 하위 세션 생성·보고 도착·보고 없이 멈춤 — delegation.py) · `queue`(큐 막힘 —
-queue_runner.py) · `external`(ntfy/Telegram 작업 완료 — output_watcher.py). tmux 접속 알림(routes/system.py)과 시험 발송은
+queue_runner.py) · `external`(ntfy/Telegram 작업 완료 — output_watcher.py, 훅 stop 응답의 `notify_external`(tts_hook.sh),
+`fsh run`의 `GET /api/notify/external-check`). tmux 접속 알림(routes/system.py)과 시험 발송은
 규칙 밖이다(보안 통지·사람이 누른 발송). 값은 `workspace.json` `settings`의 전역 키(`notify.<kind>Push` bool, `notify.<kind>Skip` enum)이고
 프런트 스키마(core/settings.js)가 같은 키를 쓴다. 서버는 저장된 값을 믿지 않고 여기서 다시 정규화한다 — 모르는 값·
 읽기 실패는 그 종류의 기본값이다 — 켜짐, 생략 조건은 기존 셋이 `watching`, 새 셋(delegate·queue·external)은 예전에

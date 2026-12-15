@@ -1323,10 +1323,6 @@ window.__VT_I18N = {
     "one": "Saved 1 item to the library",
     "other": "Saved {n} items to the library"
   },
-  "{n}번 시도했지만 투입하지 못했습니다: {reason} — {text}": {
-    "one": "Tried once but couldn't send it: {reason} — {text}",
-    "other": "Tried {n} times but couldn't send it: {reason} — {text}"
-  },
   "{n}분": {
     "one": "1 min",
     "other": "{n} min"
@@ -3082,7 +3078,6 @@ window.__VT_I18N = {
   "전송 실패: {msg}": "Couldn't send: {msg}",
   "전송 중": "Sending",
   "전송 형식과 명령/URL이 맞지 않습니다": "The transport doesn't match the command or URL",
-  "전송이 끝나지 않았습니다 — 확인 후 해제하세요: {text}": "Sending didn't finish — check, then unblock: {text}",
   "전송하지 못했습니다. 새로 녹음해 주세요": "Couldn't send. Please record again",
   "전역": "Global",
   "전역 설정": "Global settings",
@@ -5382,7 +5377,6 @@ window.__VT_I18N = {
   "이 주체는 위임을 닫을 수 없습니다": "This principal can't close the delegation",
   "이 경로는 unix socket 으로만 열려 있습니다": "This path is reachable only through the unix socket",
   "작업이 완료되었습니다. {text}": "Task finished. {text}",
-  "세션이 idle 상태입니다": "The session is idle",
   "[안전모드 차단] {reason}: {cmd}": "[Safe mode blocked] {reason}: {cmd}",
   "rm -rf 시스템 경로": "rm -rf on a system path",
   "구독 없음": "No subscriptions",
@@ -5699,12 +5693,18 @@ window.__VT_I18N = {
   "에이전트가 권한 · 질문 답을 기다릴 때 보냅니다.": "Sent when an agent is waiting for a permission or an answer.",
   "터미널 출력이 멈춰 작업이 끝난 것으로 보일 때 보냅니다.": "Sent when terminal output stops and the task looks finished.",
   "에이전트가 다른 세션 사용 · 메시지 · 권한 승인을 요청할 때 보냅니다.": "Sent when an agent asks for approval to use another session, send a message or get a permission.",
-  "구독한 모든 기기에 같이 적용됩니다. 「보고 있는 세션이면 생략」은 그 세션을 화면에 띄우고 최근 3분 안에 입력한 기기가 있을 때만 보내지 않습니다. 세션과 묶이지 않은 알림(일부 접근 요청, 대상을 정하지 않은 큐 항목)은 그렇게 보고 있는 화면이 하나라도 있으면 생략합니다.": "Applies to every subscribed device. \"Skip if the session is being viewed\" holds a notification back only when a device has that session on screen, in focus, with input in the last 3 minutes. Notifications that are not tied to a session (some access requests, queue items with no target) are skipped when any screen is being viewed that way.",
+  "구독한 모든 기기에 같이 적용됩니다. 「보고 있는 세션이면 생략」은 그 세션을 화면에 띄우고 최근 3분 안에 입력한 기기가 있을 때만 보내지 않습니다. 세션과 묶이지 않은 알림(일부 접근 요청, 대상을 정하지 않은 큐 항목, fsh run 완료)은 그렇게 보고 있는 화면이 하나라도 있으면 생략합니다.": "Applies to every subscribed device. \"Skip if the session is being viewed\" holds a notification back only when a device has that session on screen, in focus, with input in the last 3 minutes. Notifications that are not tied to a session (some access requests, queue items with no target, fsh run done) are skipped when any screen is being viewed that way.",
   "위임 알림": "Delegation",
   "하위 세션을 만들었을 때, 위임한 작업 보고가 모두 도착했을 때, 하위 세션이 보고 없이 멈췄을 때 보냅니다. 부모나 하위 세션을 보고 있으면 「보고 있는 세션」입니다.": "Sent when a child session is created, when every delegated task has reported back, and when a child session stops without reporting. Viewing the parent or the child session counts as viewing.",
   "큐 막힘": "Queue blocked",
   "큐 항목을 여러 번 시도해도 넣지 못했거나 투입이 멈췄을 때 보냅니다.": "Sent when a queue item could not be delivered after several tries, or delivery got stuck.",
   "ntfy · Telegram 완료": "ntfy / Telegram task done",
-  "~/.vt.env에 ntfy나 Telegram을 설정했을 때만 그쪽으로 보냅니다. 에이전트 턴이 끝나면 마지막 응답이, 출력 감시를 켠 터미널이면 마지막 출력 몇 줄이 함께 갑니다.": "Sent there only when ntfy or Telegram is set up in ~/.vt.env. When an agent turn ends its last reply goes with it; for a terminal with output watching on, the last few lines of output.",
+  "~/.vt.env에 ntfy나 Telegram을 설정했을 때만 그쪽으로 보냅니다. 에이전트 턴이 끝났을 때, 출력 감시를 켠 터미널이 조용해졌을 때, fsh run 작업이 끝났을 때 갑니다. 본문은 「작업 완료」 같은 짧은 문구뿐이고 터미널 출력·응답 내용은 싣지 않습니다.": "Sent there only when ntfy or Telegram is set up in ~/.vt.env: when an agent turn ends, when a terminal with output watching on goes quiet, and when an fsh run job finishes. The body is a short phrase such as \"Task done\"; terminal output and reply text are never included.",
+  "위임 시작": "Delegation started",
+  "큐 막힘 — 큐에서 확인하세요": "Queue blocked — check the queue",
+  "큐 막힘 — 들어갔는지 확인 후 해제하세요": "Queue blocked — check whether it went in, then unblock it",
+  "fsh run 완료": "fsh run done",
+  "시간 초과 ({sec}초)": "Timed out ({sec}s)",
+  "응답 없음 또는 실패": "No response or failed",
   "승인 대기 작업 완료 접근 요청 위임 큐 막힘 ntfy Telegram 알림 끄기 생략 항상 보냄 보고 있는 세션 연결된 화면": "waiting for approval task done access request delegation queue blocked ntfy Telegram notification turn off skip always send viewed session connected screen"
 };

@@ -413,6 +413,7 @@ header, cookie or `?token=` (400 `ambiguous_principal` otherwise). The browser b
 | DELETE | `/api/tmux/kill/{tmux_name}` | `fsh manage` |
 | PATCH | `/api/sessions/{session_id}` | `fsh manage` |
 | POST | `/api/notify/client-event` | `tmux_client_notify.sh` |
+| GET | `/api/notify/external-check` | `fsh run` |
 | POST | `/api/agent/message` | MCP `send_message` |
 | GET | `/api/agent/messages`, `/api/agent/directory`, `/api/agent/shared` | MCP |
 | POST | `/api/agent/shared/read`, `/api/agent/shared/send` | MCP |
@@ -650,6 +651,7 @@ Implemented in `server/update_check.py` and `server/routes/update.py`; behavior 
 | GET | `/api/safe-mode` | Whether prompt queue safe_mode is active |
 | GET | `/api/tailscale/status` | Tailscale install/connection/IP/MagicDNS hostname |
 | GET | `/api/notify/status` | Whether ntfy/Telegram notifications are configured |
+| GET | `/api/notify/external-check` | `{"send": bool}` — push notification rule `external` for a notice not tied to a session (`fsh run` done ntfy). Unix socket or authenticated; an error answers `true` |
 | POST | `/api/notify/test` | Send a test notification (JSON: title, message, priority) |
 | POST | `/api/notify/client-event` | For the tmux client-attached/detached hook only — surfaces SSH connections |
 | POST | `/api/clipboard/push` | For `clipboard_daemon.py` only — broadcasts to `/ws-notify` clients |

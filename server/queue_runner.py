@@ -381,10 +381,10 @@ def _notify(title: str, body: str, item: dict | None = None) -> None:
         logger.debug(f"큐 알림 실패: {e}")
 
 
+# 큐 막힘 푸시 본문은 고정 문구다 — 잠금 화면에 뜬다. 항목 글(사람·에이전트가 쓴 지시, 경로·명령이 섞인다)과
+# 막힘 사유(원격 전송 실패는 다른 맥이 준 글)는 싣지 않는다. 자세한 내용은 큐 화면에서 본다.
 def _notify_exhausted(item: dict) -> None:
-    _notify(tr("큐 항목이 계속 막힘"),
-            tr("{n}번 시도했지만 투입하지 못했습니다: {reason} — {text}", n=queue_store.MAX_ATTEMPTS,
-               reason=item.get('blocked_reason', ''), text=item.get('text', '')[:60]), item)
+    _notify(tr("큐 항목이 계속 막힘"), tr("큐 막힘 — 큐에서 확인하세요"), item)
 
 
 def _session_ready(name: str) -> bool:
@@ -405,7 +405,7 @@ def sweep_once() -> dict:
     """한 번 점검한다. blocking — to_thread로 부른다."""
     r = queue_store.sweep()
     for x in r["stale"]:
-        _notify(tr("큐 투입이 멈춤"), tr("전송이 끝나지 않았습니다 — 확인 후 해제하세요: {text}", text=x.get('text', '')[:60]), x)
+        _notify(tr("큐 투입이 멈춤"), tr("큐 막힘 — 들어갔는지 확인 후 해제하세요"), x)
     return r
 
 

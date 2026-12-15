@@ -177,14 +177,16 @@ class OutputWatcher:
 
         # 모바일 푸시 알림 (ntfy/Telegram) — 설정돼 있으면 병렬로 전송. 켜기·생략 조건은 알림 규칙 `external`
         # (`notify.externalPush`/`notify.externalSkip`, 기본 켜짐 · 항상 보냄 = 예전 동작)을 따른다.
+        # 본문은 고정 문구다 — 이 글은 기기 밖(ntfy 서버·Telegram)으로 나가고 잠금 화면에 뜬다. 터미널 출력에는
+        # 셸 프롬프트의 사용자명·호스트명, 경로, 명령, 비밀 값이 섞이므로 싣지 않는다(`summary`는 앱 안 이벤트에만).
+        # 제목의 세션 ID는 랜덤 값이라 이름·경로를 드러내지 않는다.
         if notify.is_configured():
             try:
                 if not await asyncio.to_thread(self._external_allowed, session_id):
                     return
-                push_msg = summary[:300] if summary else tr("세션이 idle 상태입니다")
                 await notify.send(
                     f"FarShell: {session_id[:8]}",
-                    push_msg,
+                    tr("작업 완료"),
                     priority="default",
                     tags="white_check_mark",
                 )

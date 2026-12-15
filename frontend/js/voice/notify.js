@@ -119,8 +119,9 @@ function showNotification(summary, sessionId) {
   // 이미 쓰고 있으므로(clipboard_push 분기 참고) 그대로 재사용한다.
   showToast(`[${sessionId}] ${short}`, 'success', { duration: 5000 });
 
-  // 백그라운드 브라우저 알림 (화면 밖에서도 보이게)
-  showBrowserNotification(t('FarShell — 작업 완료'), short);
+  // 백그라운드 브라우저 알림 (화면 밖에서도 보이게). OS 알림은 잠금 화면에 뜨므로 본문은 고정 문구 —
+  // 터미널 출력(셸 프롬프트의 사용자명·호스트명, 경로, 명령이 섞인다)은 앱 안 토스트에만 보인다.
+  showBrowserNotification(t('FarShell — 작업 완료'), t('터미널에서 확인하세요'));
 }
 
 // ⚠ Android Chrome 등 모바일 브라우저는 `new Notification()` 생성자를 금지하고

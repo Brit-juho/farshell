@@ -129,6 +129,7 @@ _t_en_lookup() {
     'fsh manage 사용 가능') _T_OUT='fsh manage available' ;;
     'fsh manage 사용 불가 — pip install textual') _T_OUT='fsh manage unavailable — pip install textual' ;;
     'fsh run — 백그라운드 dispatch') _T_OUT='fsh run — dispatched in the background' ;;
+    'fsh run 완료') _T_OUT='fsh run done' ;;
     'fsh ssh — Tailscale + SSH로 tmux 세션 직접 접속') _T_OUT='fsh ssh — attach to a tmux session directly over Tailscale + SSH' ;;
     'fsh status 로 상태 확인 · fsh mobile 로 폰 접속 QR') _T_OUT='Check state with fsh status · phone QR with fsh mobile' ;;
     'fsh tunnel setup — 명명 터널 마법사') _T_OUT='fsh tunnel setup — named tunnel wizard' ;;
@@ -488,6 +489,7 @@ _t_en_lookup() {
     '수동 입력용 키:') _T_OUT='Key for manual entry:' ;;
     '스크롤백 잔여 로그') _T_OUT='Leftover scrollback logs' ;;
     '승인 기능') _T_OUT='Approvals' ;;
+    '시간 초과 ({sec}초)') _T_OUT='Timed out ({sec}s)' ;;
     '시스템 설정 → 개인정보 보호 및 보안 → 자동화 에서') _T_OUT='In System Settings -> Privacy & Security -> Automation,' ;;
     '시크릿 생성 실패') _T_OUT='Couldn'\''t generate the secret' ;;
     '실시간 확인: tail -f {path}') _T_OUT='Follow live: tail -f {path}' ;;
@@ -564,6 +566,7 @@ _t_en_lookup() {
     '음성 타깃 → {name} (lock)') _T_OUT='Voice target → {name} (lock)' ;;
     '음성 토글') _T_OUT='voice toggle' ;;
     '음성은 기본으로 안 켭니다 — 필요하면 '\''fsh start --voice'\'' 또는 '\''fsh voice'\''') _T_OUT='Voice is off by default — use '\''fsh start --voice'\'' or '\''fsh voice'\'' if you need it' ;;
+    '응답 없음 또는 실패') _T_OUT='No response or failed' ;;
     '응답은 하지만 일부 작업이 막혀 있음: {what}') _T_OUT='Responding, but some work is stuck: {what}' ;;
     '응답이 없어 탐색에서 뺀 디렉터리 {n}개 — fsh watchdog status 로 보기, fsh watchdog unquarantine 으로 풀기') _T_OUT='{n} unresponsive folder(s) left out of scans — see fsh watchdog status, clear with fsh watchdog unquarantine' ;;
     '이 맥에 SSH로 붙는 명령 안내: fsh ssh') _T_OUT='how to SSH into this Mac: fsh ssh' ;;
@@ -607,6 +610,7 @@ _t_en_lookup() {
     '자동 재노출 켜짐: 포트 {port}. 만료되면 연장하고, 터널이 사라지면 서버가 1분 안에 다시 엽니다.') _T_OUT='Auto re-expose on for port {port}. It extends at expiry, and the server re-opens the tunnel within a minute if it goes away.' ;;
     '자동 재노출: 꺼짐 — 켜기: fsh tunnel auto {port} on') _T_OUT='Auto re-expose: off — turn on: fsh tunnel auto {port} on' ;;
     '자동 재노출: 켜짐 — 만료되면 {ttl}씩 연장하고, 터널이 사라지면 서버가 다시 엽니다(주소는 바뀔 수 있음). 끄기: fsh tunnel auto {port} off') _T_OUT='Auto re-expose: on — extends by {ttl} at expiry, and the server re-opens the tunnel if it goes away (the address may change). Turn off: fsh tunnel auto {port} off' ;;
+    '작업 완료') _T_OUT='Task done' ;;
     '잘못된 키 이름: '\''{key}'\''') _T_OUT='Invalid key name: '\''{key}'\''' ;;
     '잘못된 핫키 형식: '\''{s}'\'' (예: ctrl+shift+m)') _T_OUT='Invalid hotkey format: '\''{s}'\'' (e.g. ctrl+shift+m)' ;;
     '잠금 파일이 없습니다: {file}') _T_OUT='Lock file not found: {file}' ;;
