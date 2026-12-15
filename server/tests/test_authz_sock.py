@@ -417,6 +417,7 @@ def test_route_outside_allowlist_is_403(method, path):
     ("POST", "/voice/cancel"), ("POST", "/voice/input"), ("POST", "/voice/stt/preload"), ("POST", "/voice/target"),
     ("POST", "/voice/bind"), ("GET", "/api/capabilities"), ("GET", "/api/tmux/sessions"),
     ("DELETE", "/api/tmux/kill/dev"), ("PATCH", "/api/sessions/w1"), ("POST", "/api/notify/client-event"),
+    ("GET", "/api/notify/external-check"),
     ("POST", "/api/agent/message"), ("GET", "/api/agent/messages"), ("GET", "/api/agent/directory"),
     ("GET", "/api/agent/shared"), ("POST", "/api/agent/shared/read"), ("POST", "/api/agent/shared/send"),
     ("GET", "/api/delegations"), ("GET", "/api/delegations/role"), ("POST", "/api/delegations"),

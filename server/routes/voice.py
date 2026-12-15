@@ -9,6 +9,7 @@ import time
 
 from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel
 
 import notify
 from stt_engines.base import NotReady
@@ -694,6 +695,27 @@ async def notify_status():
             and os.environ.get("VT_TELEGRAM_CHAT_ID", "").strip()
         ),
     }
+
+
+class NotifyExternalCheck(BaseModel):
+    send: bool
+
+
+@router.get("/api/notify/external-check", response_model=NotifyExternalCheck)
+async def notify_external_check():
+    """`fsh run` 완료 알림(ntfy)을 보낼지 — 알림 규칙 `external`. 그 작업은 세션에 묶이지 않으므로 세션 없는 요청의
+    관례(`any_session`: 보고 있는 화면이 하나라도 있으면 생략)를 따른다. 값은 bool 하나 — 판정 실패는 보내는 쪽."""
+    def _decide() -> bool:
+        try:
+            import notify_rules
+            ok, why = notify_rules.decide("external", any_session=True, connected=notify_rules.ws_notify_connected)
+            if not ok:
+                logger.info("ntfy 완료 알림(fsh run) 생략 — %s", why)
+            return ok
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"알림 규칙 판정 실패(보냄): {type(e).__name__}")
+            return True
+    return {"send": await asyncio.to_thread(_decide)}
 
 
 @router.post("/api/notify/test")

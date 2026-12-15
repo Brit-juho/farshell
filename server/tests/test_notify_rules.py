@@ -475,6 +475,74 @@ def test_queue_exhausted_call_site(monkeypatch, pushed):
     assert len(pushed) == 1
 
 
+# 본문 — 기기 밖(ntfy/Telegram)·잠금 화면으로 가는 글에는 터미널 출력·사용자 글·사용자명·호스트명을 싣지 않는다.
+
+LEAKS = ("alice", "acme-host", "secret-repo", "SECRET", "rm -rf")
+
+
+def test_external_completion_body_has_no_terminal_text(monkeypatch, ntfy):
+    import output_watcher
+    from i18n import tr
+    _settings(monkeypatch, {})
+    w = output_watcher.OutputWatcher()
+    got = []
+
+    async def cb(sid, summary, audio):
+        got.append(summary)
+    w.on_notify(cb)
+    summary = w._summarize([b"make deploy", b"SECRET-OUTPUT token=abc", b"\x1b[32malice@acme-host\x1b[0m:~/secret-repo % "])
+    assert "alice@acme-host" in summary                  # 요약 자체는 앱 안 이벤트용으로 그대로
+    asyncio.run(w._send_notification("s1", summary))
+    assert ntfy == [("FarShell: s1", tr("작업 완료"))]
+    for leak in LEAKS + ("dev",):                        # 세션 이름(tmux `dev`)도 없다
+        assert leak not in ntfy[0][0] + ntfy[0][1]
+    assert got == [summary]
+
+
+def test_queue_push_bodies_have_no_item_text(monkeypatch, pushed, tmp_path):
+    import queue_runner
+    import queue_store
+    from i18n import tr
+    monkeypatch.setenv("VT_STATE_DIR", str(tmp_path))
+    _settings(monkeypatch, {})
+    item = {"target": {"session": "dev"}, "text": "SECRET rm -rf ~/secret-repo", "blocked_reason": "원격 전송 실패: alice@acme-host"}
+    queue_runner._notify_exhausted(item)
+    queue_store.add("SECRET rm -rf ~/secret-repo", target={"session": "dev"})
+    with queue_store._locked():
+        items = queue_store._read_unlocked()
+        items[0]["status"] = queue_store.STATUS_SENDING
+        items[0]["sending_at"] = 1.0
+        queue_store._write_unlocked(items)
+    queue_runner.sweep_once()
+    assert [(t, b) for t, b, _ in pushed] == [
+        (tr("큐 항목이 계속 막힘"), tr("큐 막힘 — 큐에서 확인하세요")),
+        (tr("큐 투입이 멈춤"), tr("큐 막힘 — 들어갔는지 확인 후 해제하세요")),
+    ]
+    for t, b, _ in pushed:
+        for leak in LEAKS:
+            assert leak not in t + b
+
+
+@pytest.mark.parametrize("mode,watched,connected,expect", [
+    ("never", None, False, True), ("off", None, False, False),
+    ("watching", None, False, True), ("watching", "anything", False, False),   # 세션 없는 요청: 보고 있는 화면이 하나라도 있으면 생략
+    ("connected", None, True, False), ("connected", None, False, True),
+])
+def test_fsh_run_external_check_endpoint(mode, watched, connected, expect, monkeypatch):
+    from routes import voice as voice_routes
+    _apply(monkeypatch, "external", mode, watched, connected)
+    assert asyncio.run(voice_routes.notify_external_check()) == {"send": expect}
+
+
+def test_fsh_run_external_check_error_sends(monkeypatch):
+    from routes import voice as voice_routes
+
+    def boom(*a, **k):
+        raise RuntimeError("x")
+    monkeypatch.setattr(notify_rules, "decide", boom)
+    assert asyncio.run(voice_routes.notify_external_check()) == {"send": True}
+
+
 def test_client_event_ntfy_is_outside_rules(monkeypatch):
     """tmux 접속 알림(보안 통지)은 규칙과 무관하게 보낸다 — external을 꺼도."""
     import notify

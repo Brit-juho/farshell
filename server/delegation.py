@@ -895,9 +895,8 @@ def spawn(caller, *, task: str, title: str = "", agent: str = "", cwd: str = "",
     _audit("spawn", "ok", principal=remote.principal if remote is not None else _agent_id(parent_key), did=did,
            reason=f"{caller.name}->{child_name}", chars=len(task), sha8=_sha8(task))
     _parent_side = {'name': caller.name, 'host': remote.host if remote is not None else ''}
-    _push(tr("하위 세션을 만들었습니다"),
-          f"{_label(_parent_side)} → "
-          f"{_label({'name': child_name})}: {_one_line(task, 60)}",
+    # 본문은 고정 문구 — 잠금 화면에 뜬다. 작업 지시(사람·에이전트가 쓴 글, 경로·명령이 섞인다)는 싣지 않는다.
+    _push(tr("하위 세션을 만들었습니다"), tr("위임 시작"),
           sessions=tuple(_notify_names(_parent_side, {'name': child_name})))
     if remote is not None:
         return {"delegation": did, "child": child_name, "agent": agent, "childKey": ident["key"], **({"identity_version": 2, "runtime_binding": identity_metadata["runtime_bindings"][ident["key"]]} if identity_metadata else {})}    # 이 호스트의 경로는 내보내지 않는다

@@ -469,12 +469,11 @@ def test_hook_survives_missing_fsh_client_module(w, tmp_path):
     assert auth_of(w.tcp.records[0]) == f"Bearer {TOKEN}"
 
 
-def run_stop_hook(w, tmp_path, **extra):
+def run_stop_hook(w, tmp_path, stdin='{"session_id":"s","last_assistant_message":"끝났습니다"}', **extra):
     """stop 이벤트 — 진짜 tts_hook.sh가 ntfy(여기선 로컬 TCP 기록기 `/ntfy`)로 보내는지 본다."""
     env = _env_for_script(w, tmp_path, VT_NOTIFY_URL=f"{w.tcp.url}/ntfy", **extra)
     return subprocess.run(["bash", str(SERVER / "agent_hook.sh"), "stop", "claude"], env=env,
-                          input='{"session_id":"s","last_assistant_message":"끝났습니다"}',
-                          capture_output=True, text=True, timeout=30)
+                          input=stdin, capture_output=True, text=True, timeout=30)
 
 
 def _ntfy_posts(w):
@@ -495,6 +494,83 @@ def test_stop_hook_follows_external_rule_reply(w, tmp_path, reply, expect):
     assert r.returncode == 0, r.stderr
     assert r.stdout == ""                            # 판정 단어가 에이전트 쪽 표준 출력으로 새지 않는다
     assert len(_ntfy_posts(w)) == expect
+
+
+LEAK_REPLY = "SECRET-REPLY alice@acme-host edited ~/secret-repo/app.py"
+
+
+@pytest.mark.parametrize("lang,expect", [("ko", "작업 완료"), ("en", "Task done")])
+def test_stop_hook_ntfy_body_is_fixed_phrase(w, tmp_path, lang, expect):
+    """ntfy는 기기 밖으로 나가고 잠금 화면에 뜬다 — 에이전트 응답 대신 고정 문구만."""
+    stdin = json.dumps({"session_id": "s", "last_assistant_message": LEAK_REPLY})
+    r = run_stop_hook(w, tmp_path, stdin=stdin, VT_SERVER=f"http://127.0.0.1:{closed_port()}", VT_LANG=lang)
+    assert r.returncode == 0, r.stderr
+    posts = _ntfy_posts(w)
+    assert len(posts) == 1
+    body = posts[0]["body"].decode() if isinstance(posts[0]["body"], bytes) else posts[0]["body"]
+    assert body == expect
+    for leak in ("SECRET", "alice", "acme-host", "secret-repo"):
+        assert leak not in body + json.dumps(posts[0]["headers"])
+
+
+def test_stop_hook_without_reply_sends_nothing(w, tmp_path):
+    r = run_stop_hook(w, tmp_path, stdin='{"session_id":"s"}', VT_SERVER=f"http://127.0.0.1:{closed_port()}")
+    assert r.returncode == 0, r.stderr
+    assert _ntfy_posts(w) == []
+
+
+def run_fsh_run(w, tmp_path, *, claude_out="alice@acme-host:~/secret-repo $ make deploy\nSECRET-RESULT\n", **extra):
+    """진짜 `fsh run` — 가짜 claude(PATH 앞)·가짜 say/afplay, TCP 포트는 닫힌 곳(음성은 가짜 say로), ntfy는 로컬 기록기."""
+    fake = tmp_path / "fakebin"
+    fake.mkdir(exist_ok=True)
+    (fake / "claude").write_text(f"#!/bin/bash\nprintf '{claude_out}'\n")
+    for name in ("say", "afplay"):
+        (fake / name).write_text("#!/bin/bash\nexit 0\n")
+    for f in fake.iterdir():
+        f.chmod(0o755)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir(exist_ok=True)
+    env = _env_for_script(w, tmp_path, VT_NOTIFY_URL=f"{w.tcp.url}/ntfy", VT_PORT=str(closed_port()),
+                          VT_RUN_DIR=str(run_dir), PATH=f"{fake}:{os.environ['PATH']}", **extra)
+    r = subprocess.run(["bash", str(REPO / "bin" / "fsh"), "run", "SECRET-PROMPT summarize ~/secret-repo"], env=env,
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    deadline = time.time() + 15                       # 백그라운드 작업이 끝나 잠금 파일이 지워질 때까지
+    while time.time() < deadline and (not list(run_dir.glob("vt-run-*.log")) or list(run_dir.glob("vt-run-*.lock"))):
+        time.sleep(0.2)
+    time.sleep(0.3)
+    return _ntfy_posts(w)
+
+
+@pytest.mark.parametrize("reply,expect", [
+    ({"send": False}, 0),                            # 알림 규칙 external이 생략 → 보내지 않는다
+    ({"send": True}, 1),
+    ({"ok": True}, 1),                               # 옛 서버(필드 없음) → 예전처럼 보낸다
+    (None, 1),                                       # 서버 없음 → 예전처럼 보낸다
+])
+def test_fsh_run_follows_external_rule(w, tmp_path, reply, expect):
+    u = w.unix(lambda rec: (200, reply)) if reply is not None else None
+    posts = run_fsh_run(w, tmp_path)
+    assert len(posts) == expect
+    if u is not None:
+        assert [(x["method"], x["path"]) for x in u.records] == [("GET", "/api/notify/external-check")]
+        assert u.records[0]["headers"]["x-fsh-svc"] == "cli" and auth_of(u.records[0]) is None
+
+
+@pytest.mark.parametrize("lang,expect", [("ko", "작업 완료"), ("en", "Task done")])
+def test_fsh_run_ntfy_body_is_fixed_phrase(w, tmp_path, lang, expect):
+    posts = run_fsh_run(w, tmp_path, VT_LANG=lang)
+    assert len(posts) == 1
+    body = posts[0]["body"].decode() if isinstance(posts[0]["body"], bytes) else posts[0]["body"]
+    assert body == expect
+    for leak in ("SECRET", "alice", "acme-host", "secret-repo", "deploy"):
+        assert leak not in body + json.dumps(posts[0]["headers"], ensure_ascii=False)
+
+
+def test_fsh_run_empty_output_says_no_response(w, tmp_path):
+    posts = run_fsh_run(w, tmp_path, claude_out="")
+    body = posts[0]["body"].decode() if isinstance(posts[0]["body"], bytes) else posts[0]["body"]
+    assert body == "응답 없음 또는 실패"
 
 
 def test_hook_skips_background_jobs(w, tmp_path):

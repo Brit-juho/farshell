@@ -75,6 +75,20 @@ def _pending_for(session):
 # --- 생성 -------------------------------------------------------------------------
 
 
+def test_spawn_push_body_is_fixed_phrase_without_task_text(tm, monkeypatch):
+    """하위 세션 생성 푸시는 잠금 화면에 뜬다 — 작업 지시(경로·명령이 섞인다)·세션 이름 없이 고정 문구만."""
+    from i18n import tr
+    sent = []
+    monkeypatch.setattr(delegation, "_push", lambda title, body, sessions=(): sent.append((title, body, sessions)))
+    delegation.spawn(_caller(tm, "main"), task="SECRET edit ~/secret-repo/billing.py && git push", title="kid-x")
+    assert len(sent) == 1
+    title, body, sessions = sent[0]
+    assert (title, body) == (tr("하위 세션을 만들었습니다"), tr("위임 시작"))
+    for leak in ("SECRET", "secret-repo", "billing", "git push", "main", "kid-x"):
+        assert leak not in title + body
+    assert set(sessions) == {"main", "kid-x"}        # 「보고 있는 세션」 판정용 이름은 그대로 넘긴다(본문에는 없음)
+
+
 def test_spawn_creates_session_queues_task_and_launches_without_bypass(tm):
     parent = _caller(tm, "main")
     r = delegation.spawn(parent, task="첫 줄\n둘째 줄", title="sub-a")

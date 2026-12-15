@@ -179,6 +179,7 @@ _ROWS: tuple = (
     ("POST", "/voice/local/stop", auth()),
     ("POST", "/api/watch/{session_id}", auth()),
     ("GET", "/api/notify/status", auth()),
+    ("GET", "/api/notify/external-check", sock_()),
     ("POST", "/api/notify/test", auth()),
 # --- routes/agents.py
     ("GET", "/api/agents", auth()),

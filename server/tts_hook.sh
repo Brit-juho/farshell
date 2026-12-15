@@ -16,13 +16,16 @@ if not url:
     sys.exit(0)
 sys.path.insert(0, os.environ['HOOK_DIR'])
 from voice_completion import extract
+from i18n import tr
 try:
     with open(sys.argv[1]) as f:
         payload = json.load(f)
     result = extract(sys.argv[2], payload)
     if not result or not result['text']:
         sys.exit(0)
-    req = urllib.request.Request(url, data=result['text'].encode(), method='POST', headers={
+    # 본문은 고정 문구 — ntfy 서버(기기 밖)로 나가고 잠금 화면에 뜬다. 에이전트 응답(코드·경로·비밀 값이 섞인다)은
+    # 싣지 않는다. 응답이 있을 때만 보내는 조건(위)은 그대로다.
+    req = urllib.request.Request(url, data=tr('작업 완료').encode(), method='POST', headers={
         'Title': 'FarShell', 'Priority': 'default', 'Tags': 'robot', 'Content-Type': 'text/plain; charset=utf-8'})
     urllib.request.urlopen(req, timeout=3)
 except Exception:
