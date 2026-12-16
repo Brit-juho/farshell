@@ -70,7 +70,7 @@ export { buildRepoTree, flattenRows, moveInOrder, orderKey, OUTSIDE_KEY } from '
 export { MARKS_KEY, MARKS_MAX, MARK_ICONS, MARK_COLOR_NAMES, MARK_COLORS, markIconLabel, markColorLabel, parseRepoMarks, encodeRepoMarks, withMark, markOf, markIconHtml, markStyle } from '../../js/shell/repo-marks.js';
 export { nodeLine, kidLabel } from '../../js/shell/rail-data.js';
 export { normalizeHome } from '../../js/shell/rail-fetch.js';
-export { sessionLines, kidLines, worktreeLines } from '../../js/shell/RepoBranch.js';
+export { sessionLines, kidLines, worktreeLines, afterLines } from '../../js/shell/RepoBranch.js';
 export { groupConversations } from '../../js/shell/ArchiveView.js';
 export { onSheetKeyDown } from '../../js/shell/sheet-keys.js';
 export { repoChoices, filterChoices, projectChoices, openNewSessionMenu } from '../../js/shell/NewSessionMenu.js';

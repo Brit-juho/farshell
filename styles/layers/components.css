@@ -1638,6 +1638,18 @@
 .vt-native-menu-btn { flex: none; margin-top: 4px; opacity: 0; transition: opacity var(--dur-fast) var(--ease-out-quint); }
 .vt-native-row:hover .vt-native-menu-btn, .vt-native-row:focus-within .vt-native-menu-btn { opacity: 1; }
 .vt-native-fold { display: block; width: 100%; height: 28px; background: transparent; border: 0; color: var(--color-sub); padding: 0 6px 0 36px; text-align: start; cursor: pointer; font: var(--weight-normal) var(--fs-xs) / 28px var(--font-ui); }
+/* 세션 밑 내부 서브에이전트 묶음(RepoBranch .vt-rg-after, NativeChildren) — 2026-12 가지선 어긋남 수정.
+   묶음의 갈래를 부모 마디의 x(--vt-rg-x: 메인 21 · 워크트리 35)에 가지 그래프와 같은 1.5px로 긋고, 내용은 그 갈래 끝에 맞춰 민다.
+   지나가는 줄기·가지(묶음 아래로 더 있을 때)는 묶음 끝의 SVG(.vt-rg-ln)가 묶음 높이 전체에 긋는다. 옛 목록 화면의 모양은 그대로.
+   여기(레이어 밖)에 두는 까닭: 위 .vt-native-* 규칙이 @layer 블록 밖이라 legacy 레이어(72-rail-graph.css)의 규칙으로는 덮이지 않는다. */
+:is(#vt-wgrail, .vt-rg-scope) .vt-rg-after { position:relative; --vt-rg-x:21px; }
+:is(#vt-wgrail, .vt-rg-scope) .vt-rg-after .vt-native-row::before,
+:is(#vt-wgrail, .vt-rg-scope) .vt-rg-after .vt-native-row:not(:last-child)::after {
+  left:calc(var(--vt-rg-x) - 0.75px); border-left-width:1.5px;
+}
+:is(#vt-wgrail, .vt-rg-scope) .vt-rg-after .vt-native-row::before { border-bottom-width:1.5px; }
+:is(#vt-wgrail, .vt-rg-scope) .vt-rg-after .vt-native-open { padding-left:calc(var(--vt-rg-x) + 15px); }
+:is(#vt-wgrail, .vt-rg-scope) .vt-rg-after :is(.vt-native-fold, .vt-native-meta) { padding-left:calc(var(--vt-rg-x) + 15px); }
 .vt-native-fold:hover { background: var(--color-state-hover); color: var(--color-txt); }
 .vt-native-fold:active { background:var(--color-state-press); }
 /* 끝난 서브에이전트가 접혀 있어도 있다는 걸 알아보게: 완료 체크 아이콘 + 완료색 글자. */

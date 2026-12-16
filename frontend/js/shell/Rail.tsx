@@ -37,7 +37,7 @@ import { createRailPrefs } from './rail-prefs.js';
 import { Menu, ROW_MENU_ICON, Row, type MenuItem } from './RailRow.js';
 import { RailHoverCard, type HoverCardSource } from './RailHoverCard.js';
 import { buildHoverCard } from './rail-hover-card.js';
-import { NativeChildren } from './NativeChildren.js';
+import { NativeChildren, hasNativeChildren } from './NativeChildren.js';
 import { ArchiveView, ArchiveEntry, type CatalogSnapshot } from './ArchiveView.js';
 import { renameSession as renameCatalogSession } from '../history/session-actions.js';
 import { historyApi } from '../history/api.js';
@@ -782,6 +782,7 @@ export function Rail(props: RailProps) {
                     nodeProps={nodeProps}
                     kidsCollapsed={kidsCollapsed}
                     afterNode={(row) => <NativeChildren row={row} />}
+                    hasAfter={hasNativeChildren}
                     mark={markOf(prefs().marks, group().key)}
                     onMarkMenu={viewHostOffline() || !group().repository ? undefined : (e) => {
                       const head = (e.currentTarget as HTMLElement | null)?.getBoundingClientRect();

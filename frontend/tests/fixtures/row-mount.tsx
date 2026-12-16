@@ -3,7 +3,7 @@
 import { createSignal } from 'solid-js';
 import { render } from 'solid-js/web';
 import { RailHoverCard, type HoverCardSource } from '../../js/shell/RailHoverCard.js';
-import { NativeChildren } from '../../js/shell/NativeChildren.js';
+import { NativeChildren, hasNativeChildren } from '../../js/shell/NativeChildren.js';
 import { Row, Menu } from '../../js/shell/RailRow.js';
 
 export function mountRow(root: HTMLElement, props: Parameters<typeof Row>[0]) {
@@ -56,7 +56,7 @@ export function mountSessionNode(root: HTMLElement, props: Parameters<typeof Ses
 }
 
 /** 저장소 묶음 하나를 그린다. calls에 열기·메뉴·접기가 쌓인다. 돌려준 setGroup으로 새 묶음 객체를 넣어 볼 수 있다. */
-export function mountRepoBranch(root: HTMLElement, group: any, opts: { collapsed?: boolean; endedCount?: number; endedOpen?: boolean; calls?: string[]; editing?: string } = {}) {
+export function mountRepoBranch(root: HTMLElement, group: any, opts: { collapsed?: boolean; endedCount?: number; endedOpen?: boolean; calls?: string[]; editing?: string; natives?: boolean } = {}) {
   const calls = opts.calls || [];
   const [g, setGroup] = createSignal<any>(group);
   render(() => (
@@ -71,6 +71,8 @@ export function mountRepoBranch(root: HTMLElement, group: any, opts: { collapsed
         kidsCollapsed={() => false}
         hasEnded={(opts.endedCount || 0) > 0}
         ended={() => <ProjectEnded projectId={group.key || 'p'} count={opts.endedCount || 0} latest={null} open={!!opts.endedOpen} onToggle={() => calls.push('ended')} />}
+        afterNode={opts.natives ? (row) => <NativeChildren row={row} /> : undefined}
+        hasAfter={opts.natives ? hasNativeChildren : undefined}
       />
     </div>
   ), root);

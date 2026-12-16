@@ -28,6 +28,13 @@ export function sessionLines(lane: 1 | 2, opts: { more: boolean; moreInLane: boo
   if (lane === 1) return v(X1, 0, 6) + (opts.more || opts.kids ? v(X1, 22, '100%') : '');
   return (opts.more ? v(X1, 0, '100%') : '') + v(X2, 0, 6) + (opts.moreInLane || opts.kids ? v(X2, 22, '100%') : '');
 }
+/** 세션 칸 바로 밑 내부 서브에이전트 묶음(.vt-rg-after)을 지나가는 선 — 묶음 높이 전체를 위에서 아래까지 잇는다.
+ * 묶음 자기 갈래(부모 마디 x에서 행마다 꺾이는 선)는 CSS(.vt-native-row::before)가 같은 x에 긋는다(--vt-rg-x).
+ * below = 이 세션의 같은 가지에서 묶음 아래로 더 있다(다음 세션·위임 하위). more = 저장소 줄기가 더 이어진다. */
+export function afterLines(lane: 1 | 2, opts: { more: boolean; below: boolean }): string {
+  if (lane === 1) return opts.below ? v(X1, 0, '100%') : '';
+  return (opts.more ? v(X1, 0, '100%') : '') + (opts.below ? v(X2, 0, '100%') : '');
+}
 /** 위임 하위 칸의 가지선 — 부모 마디의 x에서 굽어 나온다. */
 export function kidLines(lane: 1 | 2, opts: { more: boolean; continueParent: boolean }): string {
   const x = lane === 2 ? X2 : X1;
@@ -63,6 +70,8 @@ export interface RepoBranchProps {
   onNew?: (root: string) => void;
   /** 세션 칸 바로 밑(내부 서브에이전트 목록). */
   afterNode?: (row: SessionRow) => JSX.Element;
+  /** 그 세션 밑에 afterNode가 실제로 무엇을 그리는가 — 그래야 마디 아래 선과 묶음을 지나는 선을 잇는다. */
+  hasAfter?: (row: SessionRow) => boolean;
   /** 이 저장소의 표식(repo-marks.ts) — 없으면 폴더. */
   mark?: RepoMark | null;
   /** 머리 우클릭 — 표식 선택판을 연다(저장소 밖·원격 맥이면 없다). */
@@ -166,16 +175,26 @@ function LaneView(props: RepoBranchProps & { lane: Lane<SessionRow>; more: boole
         const kidsShown = () => { const e = entry(); return !e || props.kidsCollapsed(e.row) ? [] : e.kids; };
         // 메인 가지(lane 1)는 줄기 자체가 가지라 「아래에 더 있음」에 같은 가지의 다음 세션도 든다.
         const more = () => (lane2() ? props.more : !lastInLane() || props.more);
+        const after = () => { const e = entry(); return !!(e && props.afterNode && props.hasAfter?.(e.row)); };
+        // 서브에이전트 묶음 아래로 같은 가지가 더 이어지는가(위임 하위 · 같은 가지의 다음 세션 · 메인 가지면 저장소 줄기).
+        const belowAfter = () => kidsShown().length > 0 || (lane2() ? !lastInLane() : more());
         return (
           <Show when={entry()}>
             {(s) => <>
               <SessionNode
                 row={s().row}
                 active={props.isActive(s().row)}
-                geometry={{ lane: laneNo(), lines: sessionLines(laneNo(), { more: more(), moreInLane: !lastInLane(), kids: kidsShown().length > 0 }) }}
+                geometry={{ lane: laneNo(), lines: sessionLines(laneNo(), { more: more(), moreInLane: !lastInLane(), kids: kidsShown().length > 0 || after() }) }}
                 {...props.nodeProps(s().row, s().kids)}
               />
-              {props.afterNode?.(s().row)}
+              <Show when={after()}>
+                {/* 서브에이전트 묶음도 가지 그래프의 한 칸 — 같은 x에 갈래를 긋고(--vt-rg-x), 지나가는 줄기·가지를 묶음 끝까지 잇는다.
+                    선 SVG는 내용 뒤에 둬 행 호버 바탕이 선을 덮지 않게 한다. */}
+                <div class="vt-rg-after" classList={{ l2: lane2() }} style={{ '--vt-rg-x': `${lane2() ? X2 : X1}px` }}>
+                  {props.afterNode!(s().row)}
+                  <svg class="vt-rg-ln" aria-hidden="true" innerHTML={afterLines(laneNo(), { more: props.more, below: belowAfter() })} />
+                </div>
+              </Show>
               <For each={kidsShown().map(rowKey)}>{(kk, ki) => (
                 <Show when={kidsShown().find((k) => rowKey(k) === kk)}>
                   {(kid) => (

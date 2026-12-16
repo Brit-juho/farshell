@@ -418,3 +418,48 @@ test('저장소 머리의 입력 대기 수 — 하위 세션까지 세고, 접�
   const none = m.buildRepoTree({ rows: [mk('a', 'working')], projects });
   assert.strictEqual(none[0].waiting, 0);
 });
+
+// 2026-12 — 세션 밑 내부 서브에이전트 묶음이 가지선과 어긋나던 문제(묶음이 x=19 1px로 따로 긋고, 지나가는 줄기를 끊었다).
+const subs = (n) => ({ parent_id: 'p', items: Array.from({ length: n }, (_, i) => ({ id: `a${i}000000`, label: `agent-${i}`, state: 'working', started_at: i })) });
+test('afterLines — 묶음을 지나는 줄기·가지는 아래로 더 있을 때만, 워크트리 가지는 바깥 줄기도', async () => {
+  const m = await mod();
+  assert.strictEqual(m.afterLines(1, { more: false, below: false }), '');
+  assert.match(m.afterLines(1, { more: false, below: true }), /x1="21"[^>]*y2="100%"/);
+  assert.strictEqual(m.afterLines(2, { more: false, below: false }), '');
+  const l2 = m.afterLines(2, { more: true, below: true });
+  assert.match(l2, /x1="21"[^>]*y2="100%"/);
+  assert.match(l2, /x1="35"[^>]*y2="100%"/);
+});
+
+test('서브에이전트 묶음 — 가지 그래프의 칸으로 감싸고 갈래 x를 넘기며, 마디 아래 선과 지나가는 선을 잇는다', async () => {
+  const m = await mod();
+  const root = m.document.createElement('div');
+  m.document.body.appendChild(root);
+  const group = {
+    key: 'P', name: 'farshell', repository: true, root: '/r/farshell', mainBranch: 'dev', count: 3, attention: false, lastActivity: 0,
+    lanes: [
+      { worktree: null, sessions: [{ row: row({ name: 'a', tmuxName: 'a', subagents: subs(2) }), kids: [] }, { row: row({ name: 'b', tmuxName: 'b', subagents: subs(1) }), kids: [] }] },
+      { worktree: { key: '/r/wt', name: 'wt', branch: 'fix/x' }, sessions: [{ row: row({ name: 'c', tmuxName: 'c', subagents: subs(1) }), kids: [] }] },
+    ],
+    endedCount: 0,
+  };
+  m.mountRepoBranch(root, group, { natives: true });
+  const afters = [...root.querySelectorAll('.vt-rg-after')];
+  assert.strictEqual(afters.length, 3);
+  assert.deepStrictEqual(afters.map((a) => a.style.getPropertyValue('--vt-rg-x')), ['21px', '21px', '35px']);
+  for (const a of afters) assert.ok(a.querySelector('.vt-native-children'), '묶음 안에 서브에이전트 목록');
+  const nodes = [...root.querySelectorAll('.vt-rg-node')];
+  const lines = (el) => el.querySelector('.vt-rg-ln').innerHTML;
+  // a: 아래에 b가 있어 줄기가 묶음을 지난다. b: 메인 가지 끝이지만 워크트리 가지가 더 있어 줄기가 이어진다.
+  assert.match(lines(afters[0]), /x1="21"[^>]*y2="100%"/);
+  assert.match(lines(afters[1]), /x1="21"[^>]*y2="100%"/);
+  // c: 저장소 맨 끝 — 묶음을 지나는 선은 없지만, 마디 아래로는 서브에이전트 갈래까지 선이 이어진다.
+  assert.strictEqual(lines(afters[2]), '');
+  assert.match(lines(nodes[2]), /x1="35" y1="22"[^>]*y2="100%"/);
+  // 서브에이전트가 없는 세션은 감싸지 않는다(빈 칸이 생기지 않게).
+  const root2 = m.document.createElement('div');
+  m.document.body.appendChild(root2);
+  m.mountRepoBranch(root2, { ...group, lanes: [{ worktree: null, sessions: [{ row: row({ name: 'd', tmuxName: 'd' }), kids: [] }] }] }, { natives: true });
+  assert.strictEqual(root2.querySelectorAll('.vt-rg-after').length, 0);
+  assert.ok(!lines(root2.querySelector('.vt-rg-node')).includes('100%'));
+});
