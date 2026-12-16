@@ -31,6 +31,12 @@ export function NativeChip(props: { row: SessionRow }) {
   </Show>;
 }
 
+/** NativeChildren이 그 세션 밑에 무엇이든 그리는가(가지 그래프가 선을 이을지 정할 때 쓴다 — 아래 Show 조건과 같다). */
+export function hasNativeChildren(row: SessionRow): boolean {
+  const s = normalizeSubagents(row.subagents);
+  return !!(s.items.length || s.limited);
+}
+
 export function NativeChildren(props: { row: SessionRow }) {
   const summary = createMemo(() => normalizeSubagents(props.row.subagents));
   // 진행 중·대기. 상태를 오래 못 들은(stale) 대기 행은 숨긴다 — 이미 끝났을 가능성이 크다(작업 중이면 둔다).

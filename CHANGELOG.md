@@ -26,6 +26,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- Session sidebar: internal subagent rows under a session now line up with the repository branch graph. Their branch is drawn on the same line as the session (main checkout or worktree branch), and the trunk and branch lines no longer break across the subagent rows or between a session and its first subagent.
+
 - Notifications that leave the machine or show on the lock screen no longer carry terminal or user text. The task-done notice (output watching via ntfy/Telegram; agent stop hook and `fsh run` via ntfy only) used to include the last terminal lines, the agent's last reply or the job's output — which could reveal the shell prompt's user and host name, paths and commands; it now says only "Task done" (or "No response or failed" / "Timed out" for `fsh run`). The delegation child-created push and the queue-blocked pushes no longer include the first 60 characters of the instruction or item, and the browser's OS notification for a quiet terminal no longer shows its output (the in-app toast still does).
 
 - Agent messages: a message another Mac sends twice with the same id (a retry) is no longer queued twice — the first result is returned. `send_message` accepts an optional `request_id` so a call repeated after a timeout sends once. Messages whose sender the server could not verify (the default, without `VT_AUTHZ_ENFORCE=msg`) are now labelled «Unverified» for the receiving agent, on the prompt-queue item and in `fsh msg log`.

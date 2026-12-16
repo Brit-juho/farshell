@@ -4166,6 +4166,7 @@ def test_저장소_표식은_머리_우클릭으로_고르고_그_맥의_전역_
         after = page.evaluate(icon_of, head + " .vt-rg-ic")
         assert "16 18 22 12 16 6" in after["html"] and "--color-term-blue" in after["color"], after
         # 2026-12 실행 중 세션이 있는 저장소는 머리의 세션 수가 초록 배지(점 + 수)로 보인다.
+        page.wait_for_selector(head + " .vt-rg-live", timeout=20000)
         lb = page.evaluate(badge_of, head + " .vt-rg-live")
         assert lb and lb["bg"] not in ("", "transparent", "rgba(0, 0, 0, 0)") and lb["dot"] == '""', lb
         _dfx_shot(page, "repo-live-badge-desktop")
@@ -4179,6 +4180,8 @@ def test_저장소_표식은_머리_우클릭으로_고르고_그_맥의_전역_
         pg.wait_for_selector(fhead, timeout=20000)
         m = pg.evaluate(icon_of, fhead + " .vt-fleet-repo-ic")
         assert "16 18 22 12 16 6" in m["html"] and "--color-term-blue" in m["color"], m
+        # 폰 화면은 머리가 먼저 그려지고 세션 수는 세션 목록이 온 뒤에 붙는다 — 배지가 나타날 때까지 기다린다.
+        pg.wait_for_selector(fhead + " .vt-fleet-repo-n", timeout=20000)
         fb = pg.evaluate(badge_of, fhead + " .vt-fleet-repo-n")
         assert fb and fb["bg"] not in ("", "transparent", "rgba(0, 0, 0, 0)") and fb["dot"] == '""', fb
         _dfx_shot(pg, "repo-live-badge-390")
