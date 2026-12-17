@@ -68,6 +68,10 @@ export interface AgentDetail {
   subagents?: unknown;
   shells?: unknown;
   since: number | null;
+  /** 턴 시작(입력) 시각(epoch초). 서버 `prompt_at`. */
+  turnStart?: number | null;
+  /** 턴 끝(완료) 시각(epoch초). 서버 `turn_end_at`. 새 입력이 오면 사라진다. */
+  turnEnd?: number | null;
   tool: string | null;
   question: string | null;
   options: { key: string; label: string }[] | null;
@@ -415,6 +419,8 @@ export function collectSessionRows(inp: CollectInput): SessionRow[] {
       status: w.getStatus ? w.getStatus(tm.name) : 'idle',
       unseen: !!(w.isUnseen && w.isUnseen(tm.name)),
       since: detail?.since ?? null,
+      turnStart: detail?.turnStart ?? null,
+      turnEnd: detail?.turnEnd ?? null,
       subagents: detail?.subagents,
       shells: detail?.shells,
       tool: detail?.tool ?? null,

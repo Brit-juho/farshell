@@ -12,7 +12,7 @@ import { agentLabel, icon } from '../ui/icons.js';
 import { STATE_LABEL, normalizeState } from '../design/state-classes.js';
 import { ringSvg } from './compact-mark.js';
 import { agentMark } from './agent-mark.js';
-import { formatRelativeTime, nodeLine, kidLabel, type SessionRow } from './rail-data.js';
+import { rowTimeText, nodeLine, kidLabel, type SessionRow } from './rail-data.js';
 import { ShareMark, ScreensMark, OriginMark, KidsToggle, ShellsMark } from './RailRow.js';
 import { NativeChip } from './NativeChildren.js';
 import { normalizeSubagents, isAliveSubagent } from './native-subagents.js';
@@ -118,7 +118,7 @@ export function SessionNode(props: {
           <KidsToggle progress={props.progress ?? null} count={props.kidsCount || 0} collapsed={!!props.kidsCollapsed}
             name={row().name} onToggle={props.onToggleKids} />
           <span class="vt-rg-sp" />
-          <span class="vt-rg-tm" classList={{ 'c-waiting': state() === 'waiting' }}>{formatRelativeTime(row().since, now())}</span>
+          <span class="vt-rg-tm" classList={{ 'c-waiting': state() === 'waiting' }}>{rowTimeText(row(), now())}</span>
           <button
             type="button" class="vt-icon-btn sm vt-rg-more"
             aria-haspopup="menu"

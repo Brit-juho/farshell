@@ -9,7 +9,7 @@ export {
   sameHudLayout, hudZoneOf, moveHudKind, stepHudKind,
 } from '../../js/shell/hud-data.js';
 export {
-  formatRelativeTime, statusSentence, stateKeyword, defaultRailCollapsed,
+  formatRelativeTime, formatDuration, rowTimeText, turnDurationSec, statusSentence, stateKeyword, defaultRailCollapsed,
   buildRailLists, readRailPrefs, RAIL_PREF_DEFAULTS, ATTENTION_SHOW_KEY, ATTENTION_COLLAPSED_KEY, originShowKey,
   HIDEABLE_ORIGINS, normalizeOrigin, originLabel, normalizeKind, normalizeBadge, rowMenuItems, rowSummary, renameViewGroup, runRowMenu,
   worktreeIconName, diffLabel, KIND_LABEL, BADGE_LABEL, normalizeShare, shareSentence, normalizeProfile, profileLabel,

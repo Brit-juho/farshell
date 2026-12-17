@@ -130,6 +130,25 @@ test('statusSentence — 키워드 · 도구 · 배지 · 경과를 한 줄로 �
   assert.strictEqual(statusSentence({ status: 'idle', kind: null, badge: null, tool: null, since: null }, NOW), '유휴');
 });
 
+test('rowTimeText — 작업 중은 입력부터, 완료는 입력~끝 걸린 시간, 대기는 기다린 시간', async () => {
+  const { rowTimeText, statusSentence } = await mod();
+  const s = NOW / 1000;
+  // 작업 중: 마지막 도구는 10초 전에 시작했어도 입력은 5분 전 — 5분.
+  assert.strictEqual(rowTimeText({ status: 'working', since: s - 10, turnStart: s - 300, turnEnd: null }, NOW), '5분');
+  // 앞 턴의 끝 시각이 남아 있어도 작업 중에는 쓰지 않는다.
+  assert.strictEqual(rowTimeText({ status: 'working', since: s - 10, turnStart: s - 300, turnEnd: s - 400 }, NOW), '5분');
+  // 완료: 입력부터 끝까지 12분, 끝난 지 3분 — 걸린 시간 12분이 고정으로 나온다.
+  assert.strictEqual(rowTimeText({ status: 'done', since: s - 200, turnStart: s - 900, turnEnd: s - 180 }, NOW), '12분');
+  assert.strictEqual(rowTimeText({ status: 'done', since: s - 200, turnStart: s - 60, turnEnd: s - 15 }, NOW), '45초');
+  // 대기: 기다린 시간(since).
+  assert.strictEqual(rowTimeText({ status: 'waiting', since: s - 30, turnStart: s - 900, turnEnd: null }, NOW), '30초');
+  // 턴 시각이 없거나(구버전 서버) 끝이 시작보다 앞이면 since로 돌아간다.
+  assert.strictEqual(rowTimeText({ status: 'working', since: s - 120, turnStart: null, turnEnd: null }, NOW), '2분');
+  assert.strictEqual(rowTimeText({ status: 'done', since: s - 120, turnStart: s - 60, turnEnd: s - 500 }, NOW), '2분');
+  assert.strictEqual(rowTimeText({ status: 'idle', since: null }, NOW), '');
+  assert.strictEqual(statusSentence({ status: 'done', kind: null, badge: null, tool: null, since: s - 1, turnStart: s - 900, turnEnd: s - 180 }, NOW), '완료 · 12분');
+});
+
 test('formatRelativeTime — 초/분/시간/일 경계', async () => {
   const { formatRelativeTime } = await mod();
   assert.strictEqual(formatRelativeTime(NOW / 1000 - 30, NOW), '30초');

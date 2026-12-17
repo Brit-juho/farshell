@@ -36,6 +36,7 @@ window.__VT_I18N = {
   "말한 내용을 선택한 터미널에 입력하고 Enter를 누릅니다. 전송 전 확인 여부는 「확인 후 전송」 설정에 따릅니다.": "Your speech is typed into the selected terminal, followed by Enter. Review before sending follows the Confirm before sending setting.",
 
   "{ago} 갱신": "Updated {ago}",
+  "{d} 걸림 · {a} 전 완료": "took {d} · done {a} ago",
   "{n}분 전 갱신": "Updated {n} min ago",
   "{n}시간 전 갱신": "Updated {n} h ago",
   "방금 갱신": "Updated just now",

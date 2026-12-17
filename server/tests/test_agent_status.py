@@ -295,3 +295,35 @@ def test_subagent_event_does_not_move_cli_cwd():
     agent_status.on_event("pre", {"session_id": "s1", "tool_name": "Bash", "cwd": "/repo"}, session="dev")
     agent_status.on_event("pre", {"session_id": "s1", "agent_id": "sub-1", "tool_name": "Bash", "cwd": "/elsewhere"}, session="dev")
     assert agent_status.agent_cwd_for("dev") == "/repo"
+
+
+def test_turn_time_spans_prompt_to_stop():
+    """화면의 턴 시간은 입력(prompt_at)부터 완료(turn_end_at)까지 — 도구가 바뀌어도 시작 시각은 그대로다."""
+    agent_status.on_event("prompt", {"session_id": "s1", "prompt": "do it"})
+    started = agent_status.get_state("s1")["prompt_at"]
+    agent_status.on_event("pre", {"session_id": "s1", "tool_name": "Bash"})
+    agent_status.on_event("post", {"session_id": "s1"})
+    agent_status.on_event("pre", {"session_id": "s1", "tool_name": "Read"})
+    ent = agent_status.get_state("s1")
+    assert ent["prompt_at"] == started
+    assert "turn_end_at" not in ent
+    agent_status.on_event("stop", {"session_id": "s1"})
+    ent = agent_status.get_state("s1")
+    assert ent["status"] == "done"
+    assert ent["prompt_at"] == started
+    assert ent["turn_end_at"] >= started
+
+
+def test_new_prompt_clears_previous_turn_end():
+    agent_status.on_event("prompt", {"session_id": "s1", "prompt": "a"})
+    agent_status.on_event("stop", {"session_id": "s1"})
+    assert "turn_end_at" in agent_status.get_state("s1")
+    agent_status.on_event("prompt", {"session_id": "s1", "prompt": "b"})
+    assert "turn_end_at" not in agent_status.get_state("s1")
+
+
+def test_interrupt_finish_records_turn_end():
+    agent_status.on_event("prompt", {"session_id": "s1", "prompt": "a", "cwd": "/r"}, session="dev")
+    agent_status.finish_interrupted_for_session("dev")
+    ent = agent_status.get_state("s1")
+    assert ent["status"] == "done" and isinstance(ent.get("turn_end_at"), float)

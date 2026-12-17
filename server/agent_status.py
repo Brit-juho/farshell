@@ -499,6 +499,9 @@ def _set_status(ent: dict, status: str, now: Optional[float] = None) -> None:
     if status != DONE:
         ent.pop("_reopen", None)
     elif prev != DONE:
+        # 턴이 끝난 시각 — 화면이 「입력(prompt_at)부터 끝날 때까지 걸린 시간」을 보여 줄 때 쓴다.
+        # 완료로 들어가는 모든 길(stop 훅·중단 감지)이 여기를 지나므로 한 곳에서만 박는다.
+        ent["turn_end_at"] = ent["updated_at"]
         # 완료 턴 번호. 「확인 안 함」은 기기마다가 아니라 모든 기기 공통이고(D4), 확인은 이 번호 단위다 —
         # 한 기기가 앞 완료를 확인하는 사이 새 완료가 오면 새 완료는 확인되지 않은 채 남는다.
         _turn_seq += 1
@@ -820,6 +823,8 @@ def on_event(event: str, payload: dict, session: Optional[str] = None,
         if not sub:
             # 이 세션이 마지막으로 새 턴을 받은 시각(사람·위임 결과 가리지 않음) — 「위임 보고를 아직 안 읽음」 판정.
             ent["prompt_at"] = time.time()
+            # 새 턴이 시작됐다 — 앞 턴의 끝 시각은 이 턴의 「걸린 시간」 계산에 쓰지 않는다.
+            ent.pop("turn_end_at", None)
         # 마지막으로 사람이 친 지시(200자 한 줄). 위임·위임 결과·에이전트 메시지는 사람 지시가 아니라 건너뛴다 —
         # 그때는 앞의 사람 지시가 그대로 남는다. 이 맥의 화면에만 나간다(LOCAL_ONLY_FIELDS).
         if not sub:
