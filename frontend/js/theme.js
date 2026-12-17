@@ -238,16 +238,24 @@ if (hasSetting('theme.skin')) applyVtSkin(setting('theme.skin'));
 // 번들 폰트 로드 완료 후 열린 터미널 refit — swap로 인한 셀 폭 오차 보정.
 // 아이콘 폴백(Symbols Nerd Font Mono)은 글리프가 처음 나올 때 늦게 받아지므로
 // ready 이후에도 loadingdone마다 텍스처 아틀라스를 비우고 다시 그린다.
+// 폰트 조각(한글 서브셋 수십 개)이 연달아 도착하면 loadingdone이 그만큼 쏟아진다 — 그때마다
+// 전 터미널 캐시를 비우면 캐시 재구성이 겹쳐 글자가 깨진다. 짧은 시간 안의 호출은 한 번으로
+// 묶고, 화면에 배치된 터미널만 처리한다(대기실 터미널은 다시 보일 때 새 WebGL·새 캐시로 시작).
+let _refitFontsTimer;
 function _refitAfterFonts() {
-  const map = allSessions();
-  for (const id of Object.keys(map)) {
-    const s = map[id];
-    try {
-      if (s.term && s.term.clearTextureAtlas) s.term.clearTextureAtlas();
-      if (s.term && s.term.refresh) s.term.refresh(0, s.term.rows - 1);
-      s.fitAddon && s.fitAddon.fit();
-    } catch (_) {}
-  }
+  clearTimeout(_refitFontsTimer);
+  _refitFontsTimer = setTimeout(() => {
+    const map = allSessions();
+    for (const id in map) {
+      const s = map[id];
+      try {
+        if (!s.wrapper.closest('.vt-pane-body')) continue;
+        s.term.clearTextureAtlas();
+        s.term.refresh(0, s.term.rows - 1);
+        s.fitAddon.fit();
+      } catch (_) {}
+    }
+  }, 200);
 }
 if (document.fonts) {
   if (document.fonts.ready) document.fonts.ready.then(_refitAfterFonts);

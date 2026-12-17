@@ -226,22 +226,31 @@ export function createXtermInstance(id) {
   // 대부분의 환경에서 성공해 실제로는 거의 안 쓰이므로, WebGL이 없거나 실패했을
   // 때만 동적으로 불러온다(_ensureCanvasAddon). DOM 렌더러로 잠깐 시작했다가
   // 로드 완료 시 Canvas로 업그레이드되는 것뿐이라 기능 저하는 없다.
-  try {
-    if (window.WebglAddon) {
-      const webgl = new WebglAddon.WebglAddon();
-      // P2: dispose만 하고 끝내면 xterm이 기본 DOM 렌더러로 추락한다(성능 저하).
-      // 한 단계 아래인 Canvas로라도 내려가게 한다.
-      webgl.onContextLoss(() => {
-        try { webgl.dispose(); } catch (_) {}
-        _ensureCanvasAddon(term);
-      });
-      term.loadAddon(webgl);
-    } else {
-      _ensureCanvasAddon(term);
-    }
-  } catch (_) {
-    _ensureCanvasAddon(term);
-  }
+  // 대기실에 있는(안 보이는) 세션은 WebGL을 반납한다 — 브라우저의 WebGL 컨텍스트 한도
+  // (16개 안팎)와 공유 글자 캐시 부담을 "전체 세션 수"가 아니라 "보이는 칸 수"로 줄인다.
+  // surface.js가 대기실로 보낼 때 detach, pane에 올릴 때 attach를 부른다.
+  // 터미널 인스턴스와 스크롤백은 그대로 둔다(애드온만 뗀다).
+  let webgl = null;
+  let lost = false; // context loss로 Canvas로 내려간 상태 — 보이는 동안엔 WebGL을 다시 시도하지 않는다
+  term.vtGpu = {
+    attach() {
+      if (webgl || lost) return;
+      try {
+        // P2: dispose만 하면 DOM 렌더러로 추락한다 — 한 단계 아래인 Canvas로 내려간다.
+        const w = webgl = new WebglAddon.WebglAddon();
+        w.onContextLoss(() => { lost = true; webgl = null; try { w.dispose(); } catch (_) {} _ensureCanvasAddon(term); });
+        term.loadAddon(w);
+      } catch (_) { _ensureCanvasAddon(term); }
+    },
+    detach() { // 다시 보일 때 새 컨텍스트로 처음부터 시도한다
+      lost = false;
+      try { webgl.dispose(); } catch (_) {}
+      webgl = null;
+    },
+  };
+  // 처음엔 대기실에 있으므로 붙이지 않는다 — 첫 배치(setPlacement→_mount)가 붙인다.
+  // 배치 경로를 안 타는 환경에서도 렌더러가 비지 않도록 부모가 pane이면 바로 붙인다.
+  if (wrapper.closest('.vt-pane-body')) term.vtGpu.attach();
 
   // 복사(자동복사/우클릭/단축키) · 붙여넣기 · 이미지 붙여넣기 배선
   wireClipboard(id, term, wrapper);
