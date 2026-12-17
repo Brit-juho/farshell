@@ -3756,6 +3756,38 @@ def test_레일_칸에_직접_만든_세션의_만든_곳_글이_없다(page, se
         subprocess.run(["tmux", "-L", sock, "kill-session", "-t", "fua-ext"], check=False)
 
 
+def test_에이전트_묶음_재시작은_목록을_보여_주고_못_하는_세션은_이유와_함께_뺀다(page, server, tmp_path):
+    """관리 창 바닥 막대의 「…의 에이전트 모두 재시작」(2026-12). 그 맥의 Claude·Codex 세션을 모아 보여 주고, 재시작할 수
+    없는 세션(여기서는 상태 훅이 없는 가짜 claude)은 체크할 수 없게 이유와 함께 둔다. 고른 것이 없으면 예약 버튼이 꺼진다."""
+    base, token = server
+    if os.environ.get("VT_E2E_URL"):
+        pytest.skip("격리 서버에서만 tmux 소켓을 직접 만진다")
+    fake = tmp_path / "bin" / "claude"
+    fake.parent.mkdir()
+    fake.symlink_to("/bin/sleep")   # 복사본은 macOS 서명 검사로 죽는다 — 링크로 띄우면 프로세스 이름이 claude가 된다
+    sock = _tmux_socket(int(base.rsplit(":", 1)[1]))
+    subprocess.run(["tmux", "-L", sock, "new-session", "-d", "-s", "fua-batch", str(fake), "600"], check=True)
+    try:
+        page.locator("#vt-activitybar .vt-act-mcp").click()
+        page.wait_for_selector("#vt-mcp .vt-agent-config .vt-ac-footer", timeout=30000)
+        page.locator("#vt-mcp .vt-ac-batch-open").click(timeout=20000)
+        row = page.locator("#vt-mcp .vt-ac-batch-row", has_text="fua-batch")
+        expect(row).to_be_visible(timeout=20000)
+        assert row.locator("input[type=checkbox]").is_disabled()
+        assert "off" in (row.get_attribute("class") or "")
+        assert row.locator(".vt-mcp-meta").inner_text().strip(), "제외 이유가 보인다"
+        go = page.locator("#vt-mcp .vt-ac-batch .vt-chip.active")
+        if page.locator("#vt-mcp .vt-ac-batch-row input:not([disabled])").count() == 0:
+            assert go.is_disabled(), "고를 세션이 없으면 예약 버튼이 꺼진다"
+        assert page.locator("#vt-mcp .vt-ac-batch-open").count() == 0, "고르는 동안 여는 버튼은 숨는다"
+        _shot(page, "batch-restart-pick")
+        page.locator("#vt-mcp .vt-ac-batch").get_by_role("button", name="닫기").click()
+        expect(page.locator("#vt-mcp .vt-ac-batch")).to_have_count(0)
+        page.locator("#vt-mcp .vt-vw-x").click()
+    finally:
+        subprocess.run(["tmux", "-L", sock, "kill-session", "-t", "fua-batch"], check=False)
+
+
 def test_MCP_관리_창이_P09b_치수를_따른다(page):
     """창 크기(1240)와 큰 글자는 그대로, 안쪽만 P09-b 배치: 위 막대 · 왼쪽 탐색 200 · 행 머리 56 · 바닥 막대.
     옛 보관함으로 넘어가면 두 단 배치가 걷히고 원래 여백(20)으로 돌아간다."""

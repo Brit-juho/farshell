@@ -78,6 +78,10 @@ def _safe_root(value: str, home: Path) -> Path:
         raise ValueError(str(exc)) from exc
 
 
+class NoAgent(ValueError):
+    """그 세션의 전면 프로세스에 Claude·Codex CLI가 없다(셸만 있는 세션 등) — 묶음 재시작 목록에서 조용히 뺀다."""
+
+
 def identify(session: str) -> dict:
     if not isinstance(session, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,256}", session):
         raise ValueError(tr("세션을 찾지 못했습니다"))
@@ -108,7 +112,7 @@ def identify(session: str) -> dict:
         if tool:
             candidates.append((len(seen), pid, tool))
     if not candidates:
-        raise ValueError(tr("실행 중인 Claude 또는 Codex 프로필을 확인하지 못했습니다"))
+        raise NoAgent(tr("실행 중인 Claude 또는 Codex 프로필을 확인하지 못했습니다"))
     candidates.sort()
     if len(candidates) > 1 and candidates[0][0] == candidates[1][0]:
         raise ValueError(tr("세션의 CLI 프로세스가 모호합니다"))

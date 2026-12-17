@@ -12,7 +12,7 @@ const ORIGIN = { personal: t('개인 작성'), git: t('Git 저장소'), marketpl
 const UPDATE = { unchecked: t('업데이트 미확인'), unavailable: t('업데이트 확인 불가'), current: t('최신'), available: t('업데이트 있음'), modified: t('로컬 수정 있음') };
 const STATE = { waiting: t('안전한 재시작 대기'), restarting: t('재시작 중'), resumed: t('같은 대화로 재시작됨'), failed: t('재시작 실패'), cancelled: t('재시작 취소됨') };
 const MAX_CHANGES = 64;   // server/agent_config.py MAX_ITEMS
-const READ = new Set(['inventory', 'environment', 'sync-status', 'restart-status', 'restart-jobs', 'requests', 'preview', 'restart-preview', 'edit-preview']);
+const READ = new Set(['inventory', 'environment', 'sync-status', 'restart-status', 'restart-jobs', 'requests', 'preview', 'restart-preview', 'edit-preview', 'restart-batch-preview', 'restart-batch-status']);
 
 // 관리 창 안쪽 배치(리디자인 후속, 시안 panels P09-b): 위 막대(관리 대상 · 호스트 · 세션 · 새로고침) /
 // 왼쪽 탐색 200(아이콘 + 이름 + 개수) / 오른쪽 내용(필터 막대 · 일괄 막대 · 56 높이 행) / 바닥 막대(안내 · 재시작 ·
@@ -82,6 +82,10 @@ export function mount(host, initialContext = {}, onLegacy = null) {
   let syncData = null;
   let requests = [];
   let job = null;
+  // 묶음 재시작(2026-12): pick = 고르는 중({host, rows, checked}), batch = 진행 중·끝난 묶음({id, host, jobs, state}).
+  let pick = null;
+  let batch = null;
+  let batchTimer = null;
   let timer = null;
   let notice = '';
   let loading = false;
@@ -253,6 +257,11 @@ export function mount(host, initialContext = {}, onLegacy = null) {
     if (plans.length === 1 && plans[0].target === 'local' && view === 'session' && session
         && results.every((r) => r.includes(t('설정 저장됨 — 재시작 필요')))) {
       if (await confirmDialog(t('선택한 CLI를 안전할 때 재시작해 같은 대화로 이어갈까요?'), { title: t('CLI 재시작'), okLabel: t('재시작') })) await scheduleRestart();
+    } else if (plans.length && plans.every((p) => p.target === plans[0].target) && results.some((r) => r.includes(t('설정 저장됨 — 재시작 필요')))) {
+      // 전역·프로필 설정은 그 맥의 여러 세션에 걸린다 — 실행 중인 에이전트를 한꺼번에 재시작할지 묻는다(고르는 화면으로).
+      if (await confirmDialog(t('실행 중인 에이전트는 재시작해야 바뀐 설정을 씁니다. 이 맥의 에이전트를 골라 안전할 때 재시작할까요?'), { title: t('에이전트 재시작'), okLabel: t('고르기') })) {
+        await openBatchPick(plans[0].target);
+      }
     }
   }
 
@@ -264,6 +273,96 @@ export function mount(host, initialContext = {}, onLegacy = null) {
     if (result.status === 'pending') { notice = t('대상 호스트 승인 대기'); return; }
     job = { ...result, host: selectedHost };
     pollJob();
+  }
+
+  // 묶음 재시작 — 1) 그 맥의 세션 목록(제외 이유 포함)을 받아 고르게 하고 2) 고른 세션만 다시 검토해 계획 토큰을 받고
+  // 3) 확인 뒤 시작한다. 다른 맥이면 그 맥의 FarShell에서 사람이 한 번 승인해야 시작된다(서버가 고른 목록을 그대로 보인다).
+  async function openBatchPick(target, only = null) {
+    const list = await api(target, 'restart-batch-preview', {});
+    const rows = list.sessions || [];
+    const ok = rows.filter((r) => r.eligible).map((r) => r.session);
+    pick = { host: target, rows, note: list.note, checked: new Set(only ? ok.filter((x) => only.includes(x)) : ok) };
+    if (!rows.length) notice = t('재시작할 에이전트 세션이 없습니다');
+  }
+
+  async function startBatch() {
+    if (!pick || !pick.checked.size) return;
+    const target = pick.host;
+    const plan = await api(target, 'restart-batch-preview', { sessions: [...pick.checked] });
+    if (!(await confirmDialog(plan.note, { title: t('에이전트 {n}개 재시작', { n: pick.checked.size }), okLabel: t('재시작 예약') }))) return;
+    const result = await applyPlan(target, 'restart-batch-start', plan);
+    pick = null;
+    if (result.status === 'pending') { notice = t('대상 호스트 승인 대기'); return; }
+    batch = { ...result, host: target };
+    pollBatch();
+  }
+
+  function pollBatch() {
+    if (batchTimer) clearTimeout(batchTimer);
+    if (!batch || !alive() || batch.state !== 'running') return;
+    batchTimer = setTimeout(async () => {
+      try {
+        const result = await api(batch.host, 'restart-batch-status', { batch: batch.id });
+        if (!alive()) return;
+        batch = { ...result, host: batch.host };
+        if (!busy) paint();
+        pollBatch();
+      } catch (e) { if (alive()) { notice = e.message; if (!busy) paint(); } }
+    }, 2000);
+  }
+
+  function renderBatch(pane) {
+    if (!pick && !batch) return;
+    const box = el('section', 'vt-ac-batch');
+    box.setAttribute('aria-label', t('에이전트 묶음 재시작'));
+    if (pick) {
+      box.appendChild(el('strong', null, t('{host}의 에이전트 재시작', { host: hostLabel(pick.host) })));
+      box.appendChild(el('p', 'vt-set-help', pick.note));
+      const list = el('div', 'vt-ac-batch-list');
+      for (const row of pick.rows) {
+        const line = el('label', 'vt-ac-batch-row');
+        const box1 = el('input');
+        box1.type = 'checkbox';
+        box1.checked = pick.checked.has(row.session);
+        box1.disabled = !row.eligible;
+        box1.addEventListener('change', () => { if (box1.checked) pick.checked.add(row.session); else pick.checked.delete(row.session); paint(); });
+        line.appendChild(box1);
+        line.appendChild(el('span', 'vt-ac-batch-name', `${row.tool || ''}${row.tool ? ' · ' : ''}${row.session}`));
+        line.appendChild(el('span', 'vt-mcp-meta', row.eligible ? `${baseName(row.project || row.cwd)}${row.state ? ` · ${row.state}` : ''}` : row.reason));
+        if (!row.eligible) line.classList.add('off');
+        list.appendChild(line);
+      }
+      box.appendChild(list);
+      const actions = el('div', 'vt-ac-actions');
+      const go = button(t('{n}개 재시작 예약', { n: pick.checked.size }), () => perform(startBatch), 'vt-chip sm active');
+      go.disabled = !pick.checked.size;
+      actions.append(go, button(t('닫기'), () => { pick = null; paint(); }));
+      box.appendChild(actions);
+    } else {
+      const done = batch.state !== 'running';
+      box.appendChild(el('strong', null, done ? t('묶음 재시작 끝남') : t('묶음 재시작 진행 중')));
+      const list = el('div', 'vt-ac-batch-list');
+      list.setAttribute('role', 'status');
+      for (const j of batch.jobs || []) {
+        const line = el('div', 'vt-ac-batch-row');
+        line.dataset.state = j.state;
+        line.appendChild(el('span', 'vt-ac-batch-name', `${j.tool || ''}${j.tool ? ' · ' : ''}${j.session}`));
+        line.appendChild(el('span', 'vt-mcp-meta', `${STATE[j.state] || j.state}${j.reason ? ` · ${j.reason}` : ''}`));
+        list.appendChild(line);
+      }
+      box.appendChild(list);
+      const actions = el('div', 'vt-ac-actions');
+      if (!done && (batch.jobs || []).some((j) => j.state === 'waiting')) {
+        actions.appendChild(button(t('기다리는 재시작 모두 취소'), () => perform(async () => { batch = { ...await api(batch.host, 'restart-batch-cancel', { batch: batch.id }), host: batch.host }; pollBatch(); })));
+      }
+      const failed = (batch.jobs || []).filter((j) => j.state === 'failed').map((j) => j.session);
+      if (done && failed.length) {
+        actions.appendChild(button(t('실패한 {n}개 다시 시도', { n: failed.length }), () => perform(async () => { const h = batch.host; batch = null; await openBatchPick(h, failed); })));
+      }
+      if (done) actions.appendChild(button(t('닫기'), () => { batch = null; paint(); }));
+      box.appendChild(actions);
+    }
+    pane.appendChild(box);
   }
 
   function pollJob() {
@@ -755,6 +854,7 @@ export function mount(host, initialContext = {}, onLegacy = null) {
       intro.appendChild(details);
     }
     if (intro.childElementCount) pane.appendChild(intro);
+    renderBatch(pane);
     const body = el('div', 'vt-ac-body');
     body.dataset.section = section;
     pane.appendChild(body);
@@ -777,6 +877,10 @@ export function mount(host, initialContext = {}, onLegacy = null) {
       if (job.state === 'waiting') status.appendChild(button(t('재시작 예약 취소'), () => perform(async () => { job = { ...await api(job.host, 'restart-cancel', { job: job.id }), host: job.host }; })));
       footer.appendChild(status);
     }
+    if (!pick && !(batch && batch.state === 'running')) {
+      const target = selectedHost === 'all' ? 'local' : selectedHost;
+      footer.appendChild(button(t('{host}의 에이전트 모두 재시작', { host: hostLabel(target) }), () => perform(() => openBatchPick(target)), 'vt-chip sm vt-ac-batch-open'));
+    }
     if (view === 'session' && session && current) {
       footer.appendChild(el('span', 'vt-mcp-meta', t('동일 대화·프로필로 이어가기')));
       footer.appendChild(button(t('안전할 때 CLI 재시작'), () => perform(scheduleRestart)));
@@ -795,7 +899,7 @@ export function mount(host, initialContext = {}, onLegacy = null) {
   }
 
   // 옛 보관함(mcp.js)이 같은 본문에 그려지므로 이 화면의 배치 클래스를 거둔다.
-  function dispose() { disposed = true; generation++; profilePanel?.dispose(); if (timer) clearTimeout(timer); host.classList.remove('vt-agent-config'); }
+  function dispose() { disposed = true; generation++; profilePanel?.dispose(); if (timer) clearTimeout(timer); if (batchTimer) clearTimeout(batchTimer); host.classList.remove('vt-agent-config'); }
   host.replaceChildren(el('p', 'vt-set-help', t('설정과 설치 위치를 확인하는 중…')));
   vtFetch('/api/hosts').then((data) => {
     if (!alive()) return;
