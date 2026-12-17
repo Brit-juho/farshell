@@ -27,6 +27,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- Terminal text could turn into scrambled glyph fragments when many sessions were open (worse on a machine with many sessions). Sessions that are not on screen now release their WebGL renderer and take it back when shown again, so the number of GPU contexts follows the visible panes instead of the session count; web-font loads and file-window repaints also clear the glyph cache once per burst and only for visible terminals. The initial-payload cap is 301 KiB (was 300 KiB).
+
 - Session sidebar: internal subagent rows under a session now line up with the repository branch graph. Their branch is drawn on the same line as the session (main checkout or worktree branch), and the trunk and branch lines no longer break across the subagent rows or between a session and its first subagent.
 
 - Notifications that leave the machine or show on the lock screen no longer carry terminal or user text. The task-done notice (output watching via ntfy/Telegram; agent stop hook and `fsh run` via ntfy only) used to include the last terminal lines, the agent's last reply or the job's output — which could reveal the shell prompt's user and host name, paths and commands; it now says only "Task done" (or "No response or failed" / "Timed out" for `fsh run`). The delegation child-created push and the queue-blocked pushes no longer include the first 60 characters of the instruction or item, and the browser's OS notification for a quiet terminal no longer shows its output (the in-app toast still does).

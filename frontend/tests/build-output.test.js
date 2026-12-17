@@ -44,9 +44,10 @@ const shareJs = fs.readFileSync(path.join(DIST, 'share.js'), 'utf8');
 // 2026-11-04 — 상한을 300KiB(307200)에서 350KiB(358400)로 올렸다(c05a174가 공백 제거를 잃은 회귀 탓).
 // 2026-11-10 — 공백·주석 제거를 복구(vite.config.mjs output.minify)해 300KiB(307200)로 되돌렸다. 존재 이유는 vendor(xterm 약 290KB)가
 // 초기 번들로 새는 것을 잡는 안전장치다(docs/ref/session-view-measurements.md §4).
-const EAGER_LIMIT = 307200;
+// 2026-12-18 — 301KiB(308224)로 1KiB 올렸다. 보이지 않는 세션의 WebGL 반납·폰트 로드 캐시 비우기 묶기(+약 255B)에 여유가 136B뿐이었다.
+const EAGER_LIMIT = 308224;
 
-test('초기 페이로드(app.js + core.js)가 300KiB 상한 이내다 — CI(release.yml)와 같은 기준', () => {
+test('초기 페이로드(app.js + core.js)가 301KiB 상한 이내다 — CI(release.yml)와 같은 기준', () => {
   const size = Buffer.byteLength(appJs, 'utf8') + Buffer.byteLength(coreJs, 'utf8');
   assert.ok(size <= EAGER_LIMIT, `app.js+core.js가 ${size}B — 상한 ${EAGER_LIMIT}B를 넘었다`);
 });

@@ -120,6 +120,9 @@ function _repaintTerminals() {
     for (const id of Object.keys(map)) {
       const term = map[id] && map[id].term;
       if (!term) continue;
+      // 대기실(안 보이는) 터미널은 건너뛴다 — 그림이 어긋날 화면이 없고, 불필요하게 캐시만 흔든다.
+      const wrap = map[id].wrapper;
+      if (wrap && !wrap.closest('.vt-pane-body')) continue;
       try {
         if (term.clearTextureAtlas) term.clearTextureAtlas();
         if (term.refresh) term.refresh(0, term.rows - 1);

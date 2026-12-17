@@ -220,3 +220,27 @@ test('vtSurfaceDrag 브리지 — begin 동안은 fit을 미루고 end에 한 �
   window.vtSurfaceDrag('bogus');   // 모르는 값은 무시
   assert.strictEqual(ns.pendingCount(), 0);
 });
+
+test('배치: 대기실로 빠지면 WebGL을 반납하고, pane에 올라오면 다시 붙인다', async () => {
+  const { ns, window, mk, doc } = await loadWithPanes();
+  mk('a');
+  const calls = [];
+  window.sessions.a.term = { vtGpu: { attach: () => calls.push('attach'), detach: () => calls.push('detach') } };
+  const bodyA = doc.getElementById('body-a');
+  ns.setPlacement(new Map([['a', bodyA]]));
+  assert.deepStrictEqual(calls, ['attach']);
+  ns.setPlacement(new Map());
+  assert.deepStrictEqual(calls, ['attach', 'detach']);
+  ns.setPlacement(new Map([['a', bodyA]]));
+  assert.deepStrictEqual(calls, ['attach', 'detach', 'attach']);
+});
+
+test('배치: vtGpu가 없는 세션도 배치·반납이 깨지지 않는다', async () => {
+  const { ns, window, mk, doc } = await loadWithPanes();
+  mk('a');
+  window.sessions.a.term = {};
+  const bodyA = doc.getElementById('body-a');
+  ns.setPlacement(new Map([['a', bodyA]]));
+  ns.setPlacement(new Map());
+  assert.strictEqual(window.sessions.a.wrapper.parentElement.id, 'vt-term-stage');
+});

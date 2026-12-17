@@ -93,7 +93,7 @@ present while an error or warning is unseen, red when there is an error.
 
 ## Core size
 
-`app.js` + `core.js` must stay within 300 KiB (`frontend/tests/build-output.test.js`). The recorder, the redaction and the
+`app.js` + `core.js` must stay within 301 KiB (`frontend/tests/build-output.test.js`). The recorder, the redaction and the
 sender live in core (they must catch boot errors); the panel and its helpers are a lazy chunk. Check the margin after
 touching any of them.
 

@@ -135,6 +135,8 @@ function _mount(sessionId, bodyEl) {
   const s = getSession(sessionId);
   if (!s || !s.wrapper) return;
   if (s.wrapper.parentElement !== bodyEl) bodyEl.appendChild(s.wrapper);
+  // 안 보이던 동안 반납했던 WebGL을 다시 붙인다(이미 붙어 있으면 아무 일도 안 한다).
+  try { s.term.vtGpu.attach(); } catch (_) {}
 }
 
 // 배치 밖으로 밀려난 세션 — 대기실로 되돌린다. DOM 제거는 하지 않는다
@@ -143,6 +145,7 @@ function _park(sessionId) {
   const s = getSession(sessionId);
   const stage = _ensureStage();
   if (s && s.wrapper && stage && s.wrapper.parentElement !== stage) stage.appendChild(s.wrapper);
+  try { s.term.vtGpu.detach(); } catch (_) {}
   _gate.forget(sessionId);
 }
 
