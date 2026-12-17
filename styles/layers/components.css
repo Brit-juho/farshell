@@ -1774,6 +1774,15 @@
 .vt-ac-errors { color: var(--color-sub); font-size: var(--fs-xs); }
 .vt-ac-job { display: flex; align-items: center; gap: 8px; font-size: var(--fs-xs); }
 .vt-ac-job p { margin: 0; }
+/* 묶음 재시작(2026-12) — 고르는 목록·진행 목록. 제외된 세션은 흐리게, 이유는 오른쪽 설명 줄. */
+.vt-ac-batch { display: flex; flex-direction: column; gap: 8px; padding: 12px; margin-bottom: 12px; border: 1px solid var(--color-line); border-radius: var(--radius-sm, 6px); background: var(--color-bg-2); }
+.vt-ac-batch-list { display: flex; flex-direction: column; gap: 2px; max-height: 320px; overflow-y: auto; }
+.vt-ac-batch-row { display: flex; align-items: center; gap: 8px; min-height: 28px; font-size: var(--fs-sm); }
+.vt-ac-batch-row.off { color: var(--color-muted); }
+.vt-ac-batch-name { flex: none; font-family: var(--font-mono); }
+.vt-ac-batch-row .vt-mcp-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vt-ac-batch-row[data-state="resumed"] .vt-mcp-meta { color: var(--color-st-done); }
+.vt-ac-batch-row[data-state="failed"] .vt-mcp-meta { color: var(--color-st-error); }
 @media (prefers-reduced-motion: reduce) { .vt-ac-chev { transition: none; } }
 @media (max-width: 600px) {
   .vt-ac-entry { grid-template-columns: 44px minmax(0, 1fr) auto; }

@@ -30,10 +30,11 @@ peer_router = APIRouter()
 _requests = {}
 _plans = {}
 _lock = threading.RLock()
-_READ = {"inventory", "environment", "sync-status", "restart-status", "restart-jobs", "requests"}
-_REVIEW = {"preview", "restart-preview", "edit-preview"}
-_REMOTE_REVIEW = {"preview", "restart-preview"}
-_WRITE = {"apply", "metadata", "metadata-category", "preset-save", "preset-delete", "environment-set", "restart-start", "restart-cancel", "edit-apply", "sync-run", "update-check", "editor"}
+_READ = {"inventory", "environment", "sync-status", "restart-status", "restart-jobs", "requests", "restart-batch-status"}
+_REVIEW = {"preview", "restart-preview", "edit-preview", "restart-batch-preview"}
+_REMOTE_REVIEW = {"preview", "restart-preview", "restart-batch-preview"}
+_WRITE = {"apply", "metadata", "metadata-category", "preset-save", "preset-delete", "environment-set", "restart-start", "restart-cancel", "edit-apply", "sync-run", "update-check", "editor",
+          "restart-batch-start", "restart-batch-cancel"}
 
 
 async def _body(request: Request) -> dict:
@@ -52,6 +53,11 @@ def _validate(data):
             raise ValueError(tr("잘못된 요청입니다"))
     if not isinstance(data.get("view", "all"), str) or data.get("view", "all") not in ("all", "session"):
         raise ValueError(tr("잘못된 관리 범위입니다"))
+    if "batch" in data and data["batch"] is not None and (not isinstance(data["batch"], str) or len(data["batch"]) > 64):
+        raise ValueError(tr("잘못된 요청입니다"))
+    if "sessions" in data and data["sessions"] is not None and (not isinstance(data["sessions"], list) or len(data["sessions"]) > restart.BATCH_MAX
+                                                                or not all(isinstance(x, str) and len(x) <= 256 for x in data["sessions"])):
+        raise ValueError(tr("잘못된 요청입니다"))
     for key, expected, limit in (("changes", list, 64), ("ids", list, 64), ("values", dict, 8), ("content", str, 256 * 1024), ("payload", dict, 32)):
         if key == "changes" and data.get(key) is None and isinstance(data.get("preset"), str):
             continue
@@ -97,6 +103,14 @@ def _operate(action, body):
         return restart.list_jobs()
     if action == "restart-cancel":
         return restart.cancel(body.get("job"))
+    if action == "restart-batch-preview":
+        return restart.preview_many(body.get("sessions"))
+    if action == "restart-batch-start":
+        return restart.start_many(body.get("token"))
+    if action == "restart-batch-status":
+        return restart.batch_status(body.get("batch"))
+    if action == "restart-batch-cancel":
+        return restart.cancel_batch(body.get("batch"))
     if action == "editor":
         return maintenance.editor(body.get("id"), session, view)
     if action == "edit-preview":
@@ -158,7 +172,7 @@ def _remote(action, body, peer, grant_revision=None):
     if not isinstance(action, str):
         raise ValueError(tr("잘못된 요청입니다"))
     body = _validate(body)
-    if action in {"inventory", "sync-status", "restart-status"} | _REMOTE_REVIEW:
+    if action in {"inventory", "sync-status", "restart-status", "restart-batch-status"} | _REMOTE_REVIEW:
         result = _operate(action, body)
         # Configuration values never cross hosts. A peer may review only masked
         # plans; private skill content and environment values stay on the owner.
@@ -175,7 +189,7 @@ def _remote(action, body, peer, grant_revision=None):
         target_action = body.get("action")
         payload = body.get("payload")
         # Remote writes are deliberately limited to exact reviewed plans.
-        if not isinstance(target_action, str) or target_action not in {"apply", "restart-start"} or not isinstance(payload, dict):
+        if not isinstance(target_action, str) or target_action not in {"apply", "restart-start", "restart-batch-start"} or not isinstance(payload, dict):
             raise ValueError(tr("원격 변경은 대상 호스트에서 검토한 계획이 필요합니다"))
         token = payload.get("token")
         if not isinstance(token, str):
@@ -183,7 +197,7 @@ def _remote(action, body, peer, grant_revision=None):
         with _lock:
             _prune()
             plan = _plans.get(token)
-            expected = {"apply": "preview", "restart-start": "restart-preview"}[target_action]
+            expected = {"apply": "preview", "restart-start": "restart-preview", "restart-batch-start": "restart-batch-preview"}[target_action]
             if not plan or plan["peer"] != peer or plan["action"] != expected:
                 raise ValueError(tr("변경 계획이 만료됐습니다. 다시 검토하세요"))
             if len(_requests) >= 64:
@@ -256,7 +270,7 @@ async def remote_config(host_id: str, action: str, request: Request):
         if peer is None:
             raise ValueError(tr("등록되지 않은 호스트입니다"))
         payload = await _body(request)
-        if action not in {"inventory", "sync-status", "restart-status", "request"} | _REMOTE_REVIEW:
+        if action not in {"inventory", "sync-status", "restart-status", "restart-batch-status", "request"} | _REMOTE_REVIEW:
             raise ValueError(tr("이 원격 작업은 대상 호스트에서 직접 수행하세요"))
         if action == "request":
             auth.require_elevated(request)

@@ -26,6 +26,16 @@ from i18n import tr
 _jobs: dict[str, dict] = {}
 _lock = threading.Lock()
 
+# 묶음 재시작(2026-12, 사용자 결정): 한 맥의 에이전트 세션을 한 번에 예약한다. 세션마다 안전 조건은 한 세션 재시작과 같고,
+# 묶음은 기다리는 시간만 길게(작업이 끝나면 적용) 두고, 실제로 끄고 켜는 단계는 한 맥에서 동시에 BATCH_PARALLEL개까지만 —
+# CLI와 MCP 서버가 한꺼번에 뜨는 순간 부하를 막는다. 기다리는 세션은 이 상한을 잡지 않는다.
+SINGLE_WAIT = 900
+BATCH_WAIT = 3600
+BATCH_PARALLEL = 3
+BATCH_MAX = 64
+_batch_gate = threading.BoundedSemaphore(BATCH_PARALLEL)
+_batches: dict[str, dict] = {}
+
 
 
 def _wait_exited(pid: int, tries: int = 100, delay: float = .2) -> bool:
@@ -144,18 +154,121 @@ def start(token: str) -> dict:
     ctx = contexts.identify(plan["session"])
     if ctx["identity"] != plan["identity"] or _owner(ctx)["session_id"] != plan["sid"]:
         raise ValueError(tr("선택한 세션이 바뀌었습니다. 다시 검토하세요"))
+    return status(_spawn([plan])[0])
+
+
+def _spawn(plans: list[dict], *, wait: int = SINGLE_WAIT, gate=None, batch: str | None = None) -> list[str]:
+    """계획마다 재시작 작업을 만들고 스레드를 띄운다. 하나라도 막히면(이미 예약됨·작업 과다) 아무것도 만들지 않는다."""
     with _lock:
-        if any(j["session"] == plan["session"] and j["state"] in ("waiting", "restarting") for j in _jobs.values()):
+        busy = {j["session"] for j in _jobs.values() if j["state"] in ("waiting", "restarting")}
+        sessions = [p["session"] for p in plans]
+        if busy & set(sessions) or len(set(sessions)) != len(sessions):
             raise ValueError(tr("이 세션의 재시작이 이미 예약되어 있습니다"))
         for key in list(_jobs):
             if _jobs[key].get("finished_at", time.time()) < time.time() - 3600:
                 del _jobs[key]
-        if len(_jobs) >= 128:
+        if len(_jobs) + len(plans) > 128:
             raise ValueError(tr("재시작 작업이 너무 많습니다"))
-        job_id = secrets.token_hex(16)
-        _jobs[job_id] = {"id": job_id, "session": plan["session"], "state": "waiting", "created_at": time.time()}
-    threading.Thread(target=_run, args=(job_id, plan), daemon=True, name="agent-config-resume").start()
-    return status(job_id)
+        ids = []
+        for plan in plans:
+            job_id = secrets.token_hex(16)
+            _jobs[job_id] = {"id": job_id, "session": plan["session"], "state": "waiting", "created_at": time.time(),
+                             **({"batch": batch, "tool": plan.get("tool")} if batch else {})}
+            ids.append(job_id)
+    for job_id, plan in zip(ids, plans):
+        threading.Thread(target=_run, args=(job_id, plan), kwargs={"wait": wait, "gate": gate},
+                         daemon=True, name="agent-config-resume").start()
+    return ids
+
+
+def _local_sessions() -> list[str]:
+    text = tmux_runner.run_text(["list-sessions", "-F", "#{session_name}"])
+    names = [n.strip() for n in (text or "").splitlines() if n.strip()]
+    return sorted({n for n in names if re.fullmatch(r"[A-Za-z0-9_.-]{1,256}", n)})
+
+
+def preview_many(sessions: list[str] | None = None) -> dict:
+    """이 맥의 Claude·Codex 세션을 모아 세션마다 「재시작 가능 / 제외(이유)」를 판정한다.
+
+    `sessions`가 없으면 목록만(계획 토큰 없음) — 사람이 고를 화면용. 있으면 그 세션들만 다시 판정해 **그 목록 그대로**
+    계획 토큰 하나를 낸다(원격 승인 화면이 보는 것도 이 목록이다). 고른 세션 중 하나라도 제외되면 토큰을 내지 않는다."""
+    if sessions is not None and (not isinstance(sessions, list) or not sessions or len(sessions) > BATCH_MAX
+                                 or not all(isinstance(x, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,256}", x) for x in sessions)):
+        raise ValueError(tr("재시작할 세션을 고르세요"))
+    with _lock:
+        busy = {j["session"] for j in _jobs.values() if j["state"] in ("waiting", "restarting")}
+    rows, items = [], []
+    for name in (sorted(set(sessions)) if sessions is not None else _local_sessions()):
+        try:
+            ctx = contexts.identify(name)
+        except contexts.NoAgent:
+            if sessions is not None:
+                rows.append({"session": name, "eligible": False, "reason": tr("에이전트가 실행 중이지 않습니다")})
+            continue
+        except ValueError as exc:
+            rows.append({"session": name, "eligible": False, "reason": str(exc)})
+            continue
+        row = {"session": ctx["session"], "tool": ctx["tool"], "project": ctx.get("project"), "cwd": ctx["cwd"]}
+        try:
+            if ctx["session"] in busy:
+                raise ValueError(tr("이 세션의 재시작이 이미 예약되어 있습니다"))
+            owner = _owner(ctx)
+            argv = _argv(ctx, owner["session_id"])
+        except ValueError as exc:
+            rows.append({**row, "eligible": False, "reason": str(exc)})
+            continue
+        rows.append({**row, "eligible": True, "state": owner.get("status")})
+        items.append({"session": ctx["session"], "identity": ctx["identity"], "sid": owner["session_id"],
+                      "argv": argv, "tool": ctx["tool"]})
+    note = tr("작업·승인 대기·입력 중인 세션은 끝날 때까지 기다립니다(세션마다 최대 {m}분). 정상 종료 후 같은 대화를 이어갑니다. 동시에 {n}개까지 재시작합니다",
+              m=BATCH_WAIT // 60, n=BATCH_PARALLEL)
+    out = {"sessions": rows, "wait_seconds": BATCH_WAIT, "parallel": BATCH_PARALLEL, "note": note}
+    if sessions is None:
+        return out
+    if len(items) != len(rows):
+        raise ValueError(tr("고른 세션 중 재시작할 수 없는 세션이 있습니다. 목록을 다시 확인하세요"))
+    listing = "\n".join(f"{r['tool']} · {r['session']} · {r.get('project') or r['cwd']}" for r in rows)
+    return {**out, **mcp_plans.issue("agent-restart-batch", {"items": items}), "note": f"{note}\n\n{listing}"}
+
+
+def start_many(token: str) -> dict:
+    plan = mcp_plans.take(token, "agent-restart-batch")
+    if not plan:
+        raise ValueError(tr("변경 계획이 만료됐습니다. 다시 검토하세요"))
+    items = plan["items"]
+    for item in items:   # 검토와 시작 사이에 세션이 바뀌었으면 아무것도 시작하지 않는다(한 세션 재시작과 같은 확인).
+        ctx = contexts.identify(item["session"])
+        if ctx["identity"] != item["identity"] or _owner(ctx)["session_id"] != item["sid"]:
+            raise ValueError(tr("선택한 세션이 바뀌었습니다. 다시 검토하세요"))
+    batch_id = secrets.token_hex(16)
+    ids = _spawn(items, wait=BATCH_WAIT, gate=_batch_gate, batch=batch_id)
+    with _lock:
+        for key in [k for k, b in _batches.items() if b["created_at"] < time.time() - 86400]:
+            del _batches[key]
+        _batches[batch_id] = {"id": batch_id, "jobs": ids, "created_at": time.time()}
+    return batch_status(batch_id)
+
+
+def batch_status(batch_id: str) -> dict:
+    with _lock:
+        batch = _batches.get(batch_id) if isinstance(batch_id, str) else None
+        if not batch:
+            raise ValueError(tr("재시작 작업을 찾지 못했습니다"))
+        jobs = [dict(_jobs[j]) for j in batch["jobs"] if j in _jobs]
+    active = any(j["state"] in ("waiting", "restarting") for j in jobs)
+    return {"id": batch_id, "jobs": jobs, "state": "running" if active else "finished"}
+
+
+def cancel_batch(batch_id: str) -> dict:
+    """아직 기다리는 작업만 취소한다 — 이미 끄고 켜는 중인 세션은 그대로 끝까지 간다."""
+    with _lock:
+        batch = _batches.get(batch_id) if isinstance(batch_id, str) else None
+        if not batch:
+            raise ValueError(tr("재시작 작업을 찾지 못했습니다"))
+        for j in batch["jobs"]:
+            if j in _jobs and _jobs[j]["state"] == "waiting":
+                _jobs[j].update(state="cancelled", finished_at=time.time())
+    return batch_status(batch_id)
 
 
 def status(job_id: str) -> dict:
@@ -184,12 +297,13 @@ def _set(job_id, **values):
         _jobs[job_id].update(values)
 
 
-def _run(job_id, plan):
+def _run(job_id, plan, *, wait: int = SINGLE_WAIT, gate=None):
     launch_file = None
     remain = None
     pane = None
+    held = False
     try:
-        deadline = time.monotonic() + 900
+        deadline = time.monotonic() + wait
         while time.monotonic() < deadline:
             if status(job_id)["state"] == "cancelled":
                 return
@@ -202,9 +316,18 @@ def _run(job_id, plan):
             if owner["status"] not in ("idle", "done") or pane_input.human_typing(ctx["session"], 5) or not _empty_prompt(ctx):
                 time.sleep(2)
                 continue
+            # 묶음: 끄고 켜는 자리가 비었을 때만 들어간다. 못 잡으면 다시 기다린다(기다리는 동안은 자리를 잡지 않는다).
+            if gate is not None and not held:
+                if not gate.acquire(blocking=False):
+                    time.sleep(2)
+                    continue
+                held = True
             pane = ctx["pane"]
             with pane_input.lock(pane):
                 if pane_input.human_typing(ctx["session"], 5) or not _empty_prompt(ctx) or _owner(ctx)["status"] not in ("idle", "done"):
+                    if held:
+                        gate.release()
+                        held = False
                     continue
                 # Cancel and the irreversible phase transition share the same lock.
                 with _lock:
@@ -258,6 +381,8 @@ def _run(job_id, plan):
         _set(job_id, state="failed", finished_at=time.time(),
              reason=str(exc) if isinstance(exc, ValueError) else tr("재시작 중 오류가 발생했습니다"))
     finally:
+        if held:
+            gate.release()
         if pane and remain is not None:
             tmux_runner.run(["set-option", "-p", "-t", pane, "remain-on-exit", remain.strip()])
         if launch_file:

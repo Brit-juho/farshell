@@ -12,6 +12,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- Restart agents together: the agent settings window has "Restart all agents on <host>". It lists that Mac's Claude and Codex sessions (with the reason when one cannot be restarted), lets you untick any, and schedules the same safe restart as the single-session button for each — wait until the session is idle with an empty prompt (up to 60 minutes in a batch), exit normally and resume the same conversation, at most 3 restarting at once. Waiting restarts can be cancelled together and failed ones retried. For another Mac, the whole list is one approval in that Mac's FarShell. After a settings change that needs a restart, the window offers it.
+
 - Resume an ended conversation with a chosen account (Claude: the conversation is copied into that account's folder, the original is kept) and/or with permission checks skipped (bypass). New items in the ended-conversation menu: "Resume with an account…", "Resume with bypass", and both; bypass asks for confirmation first. Human browser sessions only.
 
 - Settings → Voice and notifications → Notifications → "Push notification rules": turn the waiting-for-approval, task-done and access-request pushes on or off and choose when each is skipped — while you are viewing that session (default), never, or while any screen is connected (the old behavior). Task-done and access-request pushes now follow the same "viewing that session" rule as waiting-for-approval by default, so a hidden tab no longer blocks them.
