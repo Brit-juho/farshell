@@ -233,6 +233,9 @@ function _rebuildDetails() {
     rank[name] = u;
     next[name] = {
       since: ent.since ?? null,
+      // 턴 시작(사람이 입력한 시각)·끝 — 목록의 「걸린 시간」은 이 둘로 센다(서버 prompt_at·turn_end_at).
+      turnStart: ent.prompt_at ?? null,
+      turnEnd: ent.turn_end_at ?? null,
       tool: ent.tool || ent.last_tool || null,
       question: ent.question ?? null,
       options: ent.options ?? null,

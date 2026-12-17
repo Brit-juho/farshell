@@ -42,6 +42,10 @@ export interface SessionRow {
   unseen: boolean;
   /** 상태 진입 시각(epoch초). */
   since: number | null;
+  /** 턴 시작(입력) 시각(epoch초). 없으면 `since`로 센다. */
+  turnStart?: number | null;
+  /** 턴 끝(완료) 시각(epoch초). */
+  turnEnd?: number | null;
   /** 진행 중인·마지막 도구 이름. working에서만 보인다. */
   tool: string | null;
   /** 서버가 정한 waiting의 유형. 없으면 질문. */
@@ -289,7 +293,13 @@ export function nodeLine(row: Pick<SessionRow, 'status' | 'kind' | 'badge' | 'to
 
 export function formatRelativeTime(sinceEpochSec: number | null, nowMs = Date.now()): string {
   if (sinceEpochSec == null) return '';
-  const sec = Math.max(0, Math.round(nowMs / 1000 - sinceEpochSec));
+  return formatDuration(nowMs / 1000 - sinceEpochSec);
+}
+
+/** 초 길이를 「30초 / 2분 / 3시간 / 1일」로. */
+export function formatDuration(seconds: number): string {
+  if (!Number.isFinite(seconds)) return '';
+  const sec = Math.max(0, Math.round(seconds));
   if (sec < 60) return t('{n}초', { n: sec });
   const min = Math.round(sec / 60);
   if (min < 60) return t('{n}분', { n: min });
@@ -298,10 +308,33 @@ export function formatRelativeTime(sinceEpochSec: number | null, nowMs = Date.no
   return t('{n}일', { n: Math.round(hr / 24) });
 }
 
+type TimedRow = Pick<SessionRow, 'status' | 'since' | 'turnStart' | 'turnEnd'>;
+
+const _num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+/** 완료된 턴이 입력부터 끝까지 걸린 초. 끝 시각이 시작보다 앞이면(앞 턴의 값) 모른다. */
+export function turnDurationSec(row: TimedRow): number | null {
+  const start = _num(row.turnStart), end = _num(row.turnEnd);
+  return start != null && end != null && end >= start ? end - start : null;
+}
+
+/** 목록 행의 시간 칸. 작업 중은 입력부터 지금까지(도구가 바뀌어도 0으로 안 돌아간다), 완료는 입력부터
+ * 끝까지 걸린 시간(고정), 대기는 기다린 시간, 그 밖은 마지막 상태 변화부터. 턴 시각이 없으면(구버전 서버) `since`. */
+export function rowTimeText(row: TimedRow, nowMs = Date.now()): string {
+  if (row.status === 'working') {
+    const start = _num(row.turnStart);
+    if (start != null) return formatRelativeTime(start, nowMs);
+  } else if (row.status === 'done') {
+    const d = turnDurationSec(row);
+    if (d != null) return formatDuration(d);
+  }
+  return formatRelativeTime(row.since, nowMs);
+}
+
 /** 접힌 레일·툴팁·스크린리더가 쓰는 한 줄: "승인 요청 · 2분". */
-export function statusSentence(row: Pick<SessionRow, 'status' | 'kind' | 'badge' | 'tool' | 'since'>, nowMs = Date.now()): string {
+export function statusSentence(row: Pick<SessionRow, 'status' | 'kind' | 'badge' | 'tool' | 'since' | 'turnStart' | 'turnEnd'>, nowMs = Date.now()): string {
   const k = stateKeyword(row);
-  const rel = formatRelativeTime(row.since, nowMs);
+  const rel = rowTimeText(row, nowMs);
   return [k.text, k.tool, k.badge, rel].filter(Boolean).join(' · ');
 }
 

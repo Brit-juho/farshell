@@ -14,7 +14,7 @@ import { normalizeSubagents, nativeStateLabel, sameLabelOrdinals, isAliveSubagen
 import { reasonLabel } from './host-data.js';
 import { normalizeShells, shellCounts, shellLabel } from './bg-shells.js';
 import {
-  KIND_LABEL, ORIGIN_ICON, diffLabel, formatRelativeTime, kidsProgress, lineageLabel, normalizeKind, normalizeOrigin,
+  KIND_LABEL, ORIGIN_ICON, diffLabel, formatDuration, formatRelativeTime, kidsProgress, rowTimeText, turnDurationSec, lineageLabel, normalizeKind, normalizeOrigin,
   originLabel, profileLabel, shareSentence, stateKeyword, type SessionRow,
 } from './rail-data.js';
 
@@ -292,6 +292,13 @@ export function buildHoverCard(row: SessionRow, opts: HcOptions = {}): HcModel {
 
   return {
     name: row.name, agent: row.agent || null, state, stateText: state === 'idle' ? '' : STATE_LABEL[state], note: note || null,
-    since: formatRelativeTime(row.since, now), sections,
+    since: hoverTimeText(row, now), sections,
   };
+}
+
+/** 카드의 시간 줄. 완료는 걸린 시간에 끝난 지 얼마인지를 붙인다(행에는 걸린 시간만 나온다). */
+function hoverTimeText(row: Pick<SessionRow, 'status' | 'since' | 'turnStart' | 'turnEnd'>, now: number): string {
+  const d = row.status === 'done' ? turnDurationSec(row) : null;
+  if (d == null) return rowTimeText(row, now);
+  return t('{d} 걸림 · {a} 전 완료', { d: formatDuration(d), a: formatRelativeTime(row.turnEnd ?? null, now) });
 }

@@ -39,7 +39,7 @@ import {
   collectSessionRows, syncAgentsFromServer, createDiffWatcher, useLayoutVersion, pollFetch, isNoResponse, type RailDeps,
 } from './rail-fetch.js';
 import {
-  buildRailLists, rowMenuItems, runRowMenu, canShareName, renameViewGroup, formatRelativeTime, nodeLine, kidLabel, type SessionRow,
+  buildRailLists, rowMenuItems, runRowMenu, canShareName, renameViewGroup, rowTimeText, nodeLine, kidLabel, type SessionRow,
   ORDER_KEY, encodeRailOrder,
 } from './rail-data.js';
 import { buildRepoTree, flattenRows, moveInOrder, orderKey, OUTSIDE_KEY, type RepoGroup, type ProjectLike } from './repo-tree.js';
@@ -212,7 +212,7 @@ export function FleetTile(props: {
         </span>
         <ShellsMark shells={row().shells} />
         <span class="vt-tile-sp" />
-        <span class="vt-tile-tm" classList={{ waiting: row().status === 'waiting' }}>{formatRelativeTime(row().since, now())}</span>
+        <span class="vt-tile-tm" classList={{ waiting: row().status === 'waiting' }}>{rowTimeText(row(), now())}</span>
       </div>
       <div class="vt-tile-namerow"><b class="vt-tile-name">{row().name}</b><ShareMark share={row().share} /></div>
       <Show when={line()} fallback={

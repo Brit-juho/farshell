@@ -277,10 +277,10 @@ test('세부 — 스냅샷의 도구·경과·질문을 세션 이름으로 접�
   S.applySnapshot({
     hook: { status: 'working', tmux_session: 'dev', tool: 'Bash', since: 10, host: 'local', session_id: 'hook' },
     pane: { status: 'waiting', tmux_session: 'dev', question: '진행할까요?', options: [{ key: 'y', label: '예' }],
-      prompt_id: 'p1', since: 20, host: 'local', session_id: 'pane' },
+      prompt_id: 'p1', since: 20, prompt_at: 15, turn_end_at: 18, host: 'local', session_id: 'pane' },
   });
   assert.deepStrictEqual(plain(S.agentDetails().dev), {
-    since: 20, tool: null, question: '진행할까요?', options: [{ key: 'y', label: '예' }], promptId: 'p1', kind: null, badge: null,
+    since: 20, turnStart: 15, turnEnd: 18, tool: null, question: '진행할까요?', options: [{ key: 'y', label: '예' }], promptId: 'p1', kind: null, badge: null,
     summary: null, lastPrompt: null,
   });
 });
