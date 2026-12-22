@@ -284,10 +284,11 @@ def test_msg_and_peer_requests_are_listed_and_decided_through_the_same_route(wor
     assert set(kinds) == {"msg", "peer"} and kinds["msg"]["scopes"] == ["msg.send"] and kinds["msg"]["preset"]["id"] == "collab"
     assert kinds["peer"]["change"] == "allow-control" and kinds["peer"]["elevated"] != []     # control 등급은 어느 프리셋에도 딱 맞지 않아도 elevated 로 표시된다
     pid = kinds["peer"]["id"]
-    # msg/peer 는 한 번만·기간·범위 조정을 받지 않는다
-    for rid in (mid, pid):
-        r = call(world, "session_elev", "POST", f"/api/authz/approvals/{rid}/decision", {"decision": "allow", "choice": "once"})
-        assert r.status_code == 400 and r.json()["error"] == "choice_unsupported"
+    # peer 는 한 번만·기간·범위 조정을 받지 않는다. msg 는 한 번만(= 맡아 둔 메시지만 전달)은 받지만 기간·범위 조정은 받지 않는다.
+    r = call(world, "session_elev", "POST", f"/api/authz/approvals/{pid}/decision", {"decision": "allow", "choice": "once"})
+    assert r.status_code == 400 and r.json()["error"] == "choice_unsupported"
+    r = call(world, "session_elev", "POST", f"/api/authz/approvals/{mid}/decision", {"decision": "allow", "choice": "session", "ttl": 600})
+    assert r.status_code == 400 and r.json()["error"] == "choice_unsupported"
     assert call(world, "session", "POST", f"/api/authz/approvals/{mid}/decision", {"decision": "allow", "choice": "session"}).json()["kind"] == "msg"
     # peer control 은 elevated 필요
     assert call(world, "session", "POST", f"/api/authz/approvals/{pid}/decision", {"decision": "allow"}).status_code == 403

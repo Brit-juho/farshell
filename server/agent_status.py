@@ -787,6 +787,10 @@ def on_event(event: str, payload: dict, session: Optional[str] = None,
         _apply_agent(ent, agent)
         if session:
             ent["tmux_session"] = session
+        # 본체 훅이 알려 준 마지막 권한 모드 — 받는 쪽 메시지 정책(`authz/inbound.py` auto)의 근거. 내부용(`_`)이라 화면에 안 나간다.
+        pm = payload.get("permission_mode")
+        if isinstance(pm, str) and 0 < len(pm) <= 40:
+            ent["_permission_mode"] = pm
     if not sub and event not in subagents.LIFECYCLE and isinstance(ts, int):
         ent["_ts"] = ts
     if event == "session_start":
@@ -1405,6 +1409,19 @@ def set_badge_for_session(name: Optional[str], badge: Optional[str],
             _emit(ent, "screen")
         n += 1
     return n
+
+
+def permission_mode_for_session(name: Optional[str], host: str = LOCAL_HOST) -> Optional[str]:
+    """그 tmux 세션 에이전트의 마지막 권한 모드(훅이 실어 보낸 값). 엔트리가 없거나 모드를 모르면 None.
+    소유자가 여럿이면(소유자 없는 옛 엔트리들) 값이 모두 같을 때만 그 값 — 섞여 있으면 모른다고 본다."""
+    if not name:
+        return None
+    sweep()
+    modes = {e.get("_permission_mode") for e in _entries_for(name, host)}
+    if len(modes) != 1:
+        return None
+    mode = next(iter(modes))
+    return mode if isinstance(mode, str) else None
 
 
 def known_status_for_session(name: Optional[str], host: str = LOCAL_HOST) -> Optional[str]:

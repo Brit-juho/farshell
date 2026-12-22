@@ -3,7 +3,8 @@
 // 오조작 방지 — 이 창은 사용자가 터미널에 치던 도중에 뜰 수 있다(옛 승인 모달의 규칙을 그대로 지킨다):
 //  1. 기본 포커스는 「거부」다(안전한 쪽). Enter 한 번으로는 아무것도 허용되지 않는다.
 //  2. 창이 뜬 뒤 ARM_MS 동안은 어떤 결정 버튼도 눌려도 무시한다 — 치던 Enter·Space 가 이어서 들어와도 결정이 되지 않는다.
-//  3. Esc·배경·X 는 결정이 아니라 「나중에」다(요청은 서버에 남는다, 설정의 「권한」에서 다시 열 수 있다).
+//  3. Esc·X 는 결정이 아니라 「나중에」다(요청은 서버에 남는다, 설정의 「권한」에서 다시 열 수 있다).
+//     배경 클릭으로는 닫지 않는다 — 다른 곳을 누르려다 창이 사라지고 다음 요청까지 안 뜨는 실수가 잦았다(2026-12).
 //  4. 「모두 허용」은 없다 — 뒤늦게 온 요청까지 허용해 버린다. 결정은 항상 지금 보이는 요청 하나에만 간다.
 // 요청 대상·scope·조건·에이전트가 쓴 사유는 서버가 준 글자를 가공 없이(이스케이프만) 보인다.
 import { openPanel, closePanel } from '../panels/panel.js';
@@ -15,7 +16,7 @@ import { withElevation } from './elevate.js';
 import { pending, onChange, setPending, removePending, refresh } from './store.js';
 import {
   askSentence, kindLabel, rowDetail, detailLine, requester, lineageText, ageText, expiryText, choicesFor, errorText, resourceText,
-  pairErrorText, PAIR_CLOSED_CODES,
+  pairErrorText, PAIR_CLOSED_CODES, msgDecisionToast,
 } from './data.js';
 import { pairBodyHTML, bindPair } from './pair-approval.js';
 
@@ -87,7 +88,18 @@ function factsHTML(req) {
       <dt>${t('요청 범위')}</dt><dd><span class="vt-authz-code">${vtEsc(detailLine(req))}</span></dd>
       <dt>${t('시각')}</dt><dd>${vtEsc(ageText(req.age))} · ${vtEsc(expiryText(req.expiresIn))}</dd>
     </dl>
-    ${req.reason ? `<div class="vt-authz-reason-box"><div class="vt-authz-label">${t('에이전트가 적은 사유')}</div><div class="vt-authz-reason">${vtEsc(req.reason)}</div></div>` : ''}`;
+    ${req.reason ? `<div class="vt-authz-reason-box"><div class="vt-authz-label">${t('에이전트가 적은 사유')}</div><div class="vt-authz-reason">${vtEsc(req.reason)}</div></div>` : ''}
+    ${heldHTML(req)}`;
+}
+
+// 맡아 둔 메시지 미리보기 — 서버가 준 앞부분(최근 5건, 각 200자)을 가공 없이(이스케이프만) 보인다.
+function heldHTML(req) {
+  const held = req.kind === 'msg' && Array.isArray(req.held) ? req.held : [];
+  if (!held.length) return '';
+  const more = (req.heldCount || held.length) - held.length;
+  return `<div class="vt-authz-reason-box vt-authz-held"><div class="vt-authz-label">${t('맡아 둔 메시지 {n}건', { n: req.heldCount || held.length })}</div>
+    ${held.map((h) => `<div class="vt-authz-reason">${vtEsc(h.text || '')}</div>`).join('')}
+    ${more > 0 ? `<div class="vt-authz-sub">${t('그 밖에 {n}건 더', { n: more })}</div>` : ''}</div>`;
 }
 
 function draw() {
@@ -137,7 +149,10 @@ async function onAct(choice) {
     // 페어: 높은 권한을 체크했을 때만 재인증을 묻는다(서버가 elevation_required 로 알린 뒤 한 번). 체크가 없으면 묻지 않는다.
     const askPw = choice !== 'deny' && (!isPair || ticked.length > 0);
     const res = askPw ? await withElevation(call, t('높은 권한을 허용하려면 비밀번호를 다시 확인해야 합니다.')) : await call();
-    if (res !== null) { lastError = ''; focusId = null; removePending(req.id); }
+    if (res !== null) {
+      lastError = ''; focusId = null; removePending(req.id);
+      if (req.kind === 'msg' && res) toast(msgDecisionToast(req, choice, res), choice === 'deny' ? 'info' : 'success');
+    }
   } catch (e) {
     if (e && e.status === 404) {          // 이미 처리됨·만료·세션 종료 — 목록에서 뺀다
       lastError = ''; focusId = null; removePending(req.id);
@@ -168,10 +183,11 @@ function render() {
       headHTML: `<span class="vt-dialog-ic vt-authz-ic" aria-hidden="true">${icon('shield', 16)}</span><div class="vt-vw-title">${t('에이전트 접근 요청')}</div><span class="vt-authz-count" aria-live="polite"></span>`,
       bodyId: `${PANEL_ID}-body`,
       bodyHTML: '<div class="vt-authz-approval-body"></div>',
+      backdropClose: false,
       onClose: () => {
         const dismissed = !internalClose;
         el = null;
-        if (dismissed) snooze();     // Esc·배경·X = 결정이 아니라 「나중에」
+        if (dismissed) snooze();     // Esc·X = 결정이 아니라 「나중에」
       },
     });
     if (!r) return;

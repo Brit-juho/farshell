@@ -43,9 +43,10 @@ from .errors import ShareError
 
 logger = logging.getLogger(__name__)
 
-DOCS = ("grants", "approvals", "windows", "shares", "pairs", "leases", "sagas", "meta", "principals/peers")
+DOCS = ("grants", "approvals", "windows", "shares", "pairs", "leases", "sagas", "meta", "principals/peers", "inbound")
 # 문서별 빈 모양 — 목록 문서는 {"items": []}, 사전 문서는 {"items": {}}.
-_DICT_DOCS = ("shares", "meta")
+# `inbound` 는 세션별 메시지 받기 정책(`authz/inbound.py`) — 세션 key → {policy, name, by, updated}.
+_DICT_DOCS = ("shares", "meta", "inbound")
 SCHEMA_VERSION = 2
 _UPGRADED_DOCS = ('grants', 'approvals')     # 레코드에 scope 가 들어 있는 문서
 

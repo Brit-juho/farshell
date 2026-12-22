@@ -552,7 +552,8 @@ def list_approvals(snap, *, names_alive=None) -> list[dict]:
             out.append(_item(kind=KIND_MSG, rid=v["id"], rec={**v, "delegation": rec.get("delegation")},
                              subject={"kind": "agent", "id": rec.get("subject"), "name": shown(v["agent"]["name"])},
                              resource={"id": rec.get("resource"), "label": shown(v["target"]["name"])},
-                             scopes=[msg_svc.SCOPE], sconds=None, now=now))
+                             scopes=[msg_svc.SCOPE], sconds=None, now=now,
+                             extra={"held": v.get("held") or [], "heldCount": v.get("heldCount", 0)}))
     if host_grant_svc.enforced():
         for v in host_grant_svc.list_requests():
             rec = recs.get(v["id"], {})

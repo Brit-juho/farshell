@@ -2190,6 +2190,92 @@ def test_승인_창은_채운_버튼_없이_거부에_초점을_두고_바닥_�
     assert st["footInside"] and st["head"] == 48, st
 
 
+_MSG_APPROVAL = {
+    "id": "ms-e2e1", "kind": "msg", "state": "pending",
+    "subject": {"kind": "agent", "id": "agent:local/$1:1", "name": "agent-a"},
+    "resource": {"id": "msg:local/$2:2", "label": "build"},
+    "scopes": ["msg.send"], "conds": {}, "preset": None, "elevated": [], "lineage": None,
+    "created": 1, "expires": 99999, "age": 30, "expiresIn": 86000,
+    "held": [{"id": "aaaaaaaaaaaa", "text": "스키마 이전이 끝났습니다. tenant_id 열이 새로 생겼습니다."}], "heldCount": 1,
+}
+
+
+def test_맡아_둔_메시지는_승인_창에_보이고_전달하면_알림이_뜬다(page):
+    page.route("**/api/authz/approvals", lambda r: r.fulfill(status=200, content_type="application/json",
+                                                              body=json.dumps({"approvals": [_MSG_APPROVAL]})))
+    sent = []
+
+    def decide(route):
+        sent.append(json.loads(route.request.post_data or "{}"))
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(
+            {"ok": True, "id": "ms-e2e1", "kind": "msg", "state": "allowed", "request": {}, "grant": None,
+             "allowed": True, "released": 1}))
+    page.route("**/api/authz/approvals/ms-e2e1/decision", decide)
+    page.reload(wait_until="load")
+    page.wait_for_selector(".vt-authz-approval .vt-authz-held", timeout=15000)
+    body = page.locator(".vt-authz-approval .vt-authz-approval-body").inner_text()
+    assert "맡아 둔 메시지 1건" in body and "tenant_id" in body
+    labels = page.locator(".vt-authz-approval [data-act]").all_inner_texts()
+    assert labels == ["버리기", "전달", "이 상대는 이 세션 동안 바로 받기"], labels
+    foot_ok = page.evaluate("""() => {
+      const card = document.querySelector('.vt-authz-approval .vt-viewer-card').getBoundingClientRect();
+      const foot = document.querySelector('.vt-authz-approval .vt-authz-foot').getBoundingClientRect();
+      return foot.bottom <= card.bottom + 1 && foot.right <= card.right + 1;
+    }""")
+    assert foot_ok
+    _shot(page, "msg-held-approval")
+    assert page.evaluate("() => document.elementFromPoint(10, 450)?.classList.contains('vt-authz-approval')")
+    page.mouse.click(10, 450)                      # 배경(카드 밖)을 눌러도 승인 창은 닫히지 않는다
+    page.wait_for_timeout(300)
+    assert page.locator(".vt-authz-approval .vt-authz-held").is_visible()
+    page.wait_for_timeout(500)                     # 오조작 방지 무장(400ms)
+    page.unroute("**/api/authz/approvals")
+    page.route("**/api/authz/approvals", lambda r: r.fulfill(status=200, content_type="application/json",
+                                                              body=json.dumps({"approvals": []})))
+    page.locator('.vt-authz-approval [data-act="once"]').click()
+    # 성공 알림은 넓은 화면에서 카드가 아니라 상태 막대 칸(#vt-hud-msg)에 뜬다(ui/toast.js hudLine).
+    page.wait_for_function("""() => [...document.querySelectorAll('#vt-hud-msg, #vt-toasts .vt-toast')]
+      .some(el => !el.hidden && el.textContent.includes('메시지 1건을 전달했습니다'))""", timeout=5000)
+    assert sent == [{"decision": "allow", "choice": "once"}]
+
+
+def test_공유_및_권한_창에서_메시지_받기를_고른다(page):
+    state = {"policy": "auto"}
+    puts = []
+
+    def inbound(route):
+        if route.request.method == "PUT":
+            b = json.loads(route.request.post_data or "{}")
+            puts.append(b)
+            state["policy"] = b["policy"]
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(
+            {"ok": True, "session": "fua-e2e", "enforced": True, "policy": state["policy"],
+             "why": "receiver_unknown" if state["policy"] == "auto" else "policy", "effective": "hold"}))
+    page.route("**/api/authz/inbound**", inbound)
+    page.wait_for_function("() => typeof window.vtSessionAccess === 'function'", timeout=15000)
+    page.evaluate("() => { window.vtSessionAccess('fua-e2e', null); }")   # 창이 닫힐 때까지 안 끝나는 Promise라 기다리지 않는다
+    # select는 앱의 드롭다운(ui/select.js)으로 바뀌어 그려진다 — 사람처럼 버튼을 눌러 고른다.
+    dd = page.locator(".vt-session-inbound button.vt-dd")
+    dd.wait_for(state="visible", timeout=10000)
+    page.wait_for_function("() => !document.querySelector('.vt-session-inbound select').disabled", timeout=10000)
+    assert "아직 몰라" in page.locator(".vt-session-inbound").inner_text()
+    dd.click()
+    page.locator(".vt-dd-list [role=option]", has_text="받지 않기").click()
+    page.wait_for_function("() => document.querySelector('.vt-session-inbound').textContent.includes('받지 않습니다')", timeout=5000)
+    assert puts == [{"session": "fua-e2e", "policy": "refuse"}]
+    w = page.evaluate("""() => {
+      const card = document.querySelector('.vt-share-dialog .vt-viewer-card') || document.querySelector('.vt-share-dialog');
+      const b = document.querySelector('.vt-session-inbound button.vt-dd');
+      const txt = b.querySelector('.vt-dd-text');
+      const s = b.getBoundingClientRect();
+      const c = card.getBoundingClientRect();
+      return { inside: s.left >= c.left && s.right <= c.right + 1, clipped: txt.scrollWidth > txt.clientWidth + 1,
+               label: txt.textContent };
+    }""")
+    assert w["inside"] and not w["clipped"] and w["label"] == "받지 않기", w
+    _shot(page, "session-access-inbound")
+
+
 def test_음성_패널은_440으로_마이크_옆에_열리고_화면_밖으로_안_나간다(page):
     # 음성 상태 패널은 인증 뒤 지연 청크(voice-status)가 액션을 등록한다 — 등록을 기다린 뒤 연다.
     page.wait_for_function("() => !!(window.getAction && window.getAction('voice.status'))", timeout=15000)

@@ -52,6 +52,9 @@ def authz_api_cases() -> list[Case]:
         # 폴더 lease 의 사람 전용 목록·회수.
         ("GET", "/api/authz/leases", "/api/authz/leases", None, ""),
         ("DELETE", "/api/authz/leases/{lease_id}", "/api/authz/leases/ls-none", None, ""),
+        # 받는 쪽 메시지 정책(사람 전용).
+        ("GET", "/api/authz/inbound", "/api/authz/inbound?session=target", None, ""),
+        ("PUT", "/api/authz/inbound", "/api/authz/inbound", {"session": "target", "policy": "hold"}, ""),
     ]
     out = []
     for method, route, path, body, var in routes:

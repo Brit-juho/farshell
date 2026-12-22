@@ -34,7 +34,14 @@
 다른 맥이 같은 `msg_id`를 다시 보내면(재시도) 처음 결과를 돌려주고 큐에 다시 넣지 않는다. 로컬 `send_message`의
 `request_id`도 같은 저장소를 쓴다. 보존: `SEEN_TTL`(24시간)·`SEEN_MAX`건.
 
-저장: `~/.vt/agent_messages.json` (0600 + flock, 최근 `MAX_KEEP`건), 중복 기록 `~/.vt/agent_messages_seen.json`(같은 락).
+## 받는 쪽 정책과 보류(2026-12)
+`VT_AUTHZ_ENFORCE=msg` 에서 관계도 승인도 없는 세션이 보낸 메시지는 받는 세션의 정책(`authz/inbound.py`)이 정한다. 「확인 후
+받기」면 메시지를 큐에 넣지 않고 여기 기록에 `held` 로 맡아 두고, 사람이 승인함에서 결정하면 `release`(큐로) 또는
+`drop_held`(버림)로 끝난다. 보낸 에이전트는 다시 보낼 필요가 없다 — 결과는 `read_messages` 의 상태로 안다
+(`held` → `queued`/`delivered` 또는 `dropped`/`expired`). 보류는 `HELD_TTL`(24시간)이 지나거나 받는 세션이 사라지면 `expired`.
+
+저장: `~/.vt/agent_messages.json` (0600 + flock, 최근 `MAX_KEEP`건 — 보류 중인 것은 밀어내지 않는다), 중복 기록
+`~/.vt/agent_messages_seen.json`(같은 락).
 """
 
 from __future__ import annotations
@@ -70,6 +77,11 @@ STATUS_DELIVERED = "delivered"  # 받는 에이전트의 pane에 입력됨
 STATUS_BLOCKED = "blocked"      # 큐 관문(safe_mode·waiting·세션 없음)에 막힘
 STATUS_SENT = "sent"            # 보낸 쪽 기록 — 상대가 받아 큐에 넣었다
 STATUS_FAILED = "failed"        # 보낸 쪽 기록 — 상대가 거절했거나 닿지 않았다
+# 받는 쪽 정책(`authz/inbound.py`)이 맡아 둔 메시지 — 큐에 넣지 않고 기록에만 둔다. 사람이 결정하면 큐로 가거나 버려진다.
+STATUS_HELD = "held"
+STATUS_DROPPED = "dropped"      # 사람이 버렸거나(거부) 보류 상한에 밀려났다
+STATUS_EXPIRED = "expired"      # 보류한 채 `HELD_TTL` 이 지났다(받는 세션이 사라진 경우 포함)
+HELD_TTL = 24 * 3600            # 승인 요청의 대기 시간(authz.limits.PENDING_TTL)과 같다
 
 # tmux 세션 이름과 같은 규칙(routes/peer.py의 세션 이름 규칙). `호스트/세션`의
 # 세션 부분이 이 모양이 아니면 받지 않는다.
@@ -115,8 +127,22 @@ def _write_unlocked(items: list[dict]) -> None:
     tmp = p.with_name(p.name + ".tmp")
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(items[-MAX_KEEP:], f, indent=2, ensure_ascii=False)
+        json.dump(_trim(items), f, indent=2, ensure_ascii=False)
     os.replace(str(tmp), str(p))
+
+
+def _trim(items: list[dict]) -> list[dict]:
+    """최근 `MAX_KEEP` 건. 맡아 둔(held) 메시지는 사람이 결정하기 전에 밀려나면 안 되므로 개수에서 빼고 남긴다."""
+    if len(items) <= MAX_KEEP:
+        return items
+    extra = len(items) - MAX_KEEP
+    out = []
+    for x in items:
+        if extra > 0 and x.get("status") != STATUS_HELD:
+            extra -= 1
+            continue
+        out.append(x)
+    return out
 
 
 # --- 중복 기록 -----------------------------------------------------------------------
@@ -232,6 +258,7 @@ def _duplicate_of(from_host: str, msg_id: str) -> dict | None:
 
 
 def list_messages(conv: str = "", limit: int = 50) -> list[dict]:
+    expire_held()
     with _locked():
         items = _read_unlocked()
     if conv:
@@ -391,14 +418,17 @@ def envelope(msg: dict) -> str:
 def receive(*, from_host: str, from_label: str, from_session: str, to_session: str,
             text: str, reply_to: str | None = None, claimed_hop: int = 0,
             msg_id: str | None = None, conv: str | None = None, authz=None, from_alias: str = "",
-            sender_verified: bool = False) -> dict:
+            sender_verified: bool = False, hold: bool = False, from_key: str = "", to_key: str = "") -> dict:
     """이 맥의 세션 앞으로 온 메시지를 기록하고 큐에 넣는다. 로컬 발신도 여기로 온다.
 
     `sender_verified`: 서버가 보낸 세션을 확인했는가(모듈 머리말 「보낸 쪽 신원 표시」). 기록·큐 항목·머리글에 남는다.
     다른 맥이 이미 보낸 `msg_id`를 다시 보내면 처음 기록에 `duplicate: True`를 붙여 돌려주고 큐에 넣지 않는다.
 
     `authz`: 엔진(`VT_AUTHZ_ENFORCE=msg`)이 이미 허용한 판정의 `msg_svc.Ticket`. 있으면 분당 한도를 엔진이 센다
-    (카운터·오류 모양은 `check_rate` 와 같다). 없으면 옛 경로 그대로."""
+    (카운터·오류 모양은 `check_rate` 와 같다). 없으면 옛 경로 그대로.
+
+    `hold`: 받는 쪽 정책이 맡아 두라고 했다 — 분당 한도·hop 은 똑같이 세고 기록만 남긴다(status `held`, 큐에 넣지 않음).
+    `from_key`·`to_key`(세션 key)를 함께 남겨 꺼낼 때(`release`) 큐 재판정이 그 결정을 확인한다."""
     import queue_store
 
     text = check_text(text)
@@ -438,6 +468,11 @@ def receive(*, from_host: str, from_label: str, from_session: str, to_session: s
     }
     if origin:
         msg["originId"] = origin
+    if hold:
+        msg["status"] = STATUS_HELD
+        msg["fromKey"], msg["toKey"] = from_key[:80], to_key[:80]
+        _append(msg)
+        return msg
     source = {"agentMsg": mid, "senderVerified": bool(sender_verified)}
     if authz is not None:
         # 엔진이 허용한 메시지는 입력 직전에 큐가 다시 판정한다(queue_runner) — 보낸 쪽의 신원 단서를 싣는다.
@@ -482,6 +517,93 @@ def record_outgoing(*, to_host: str, to_label: str, to_session: str, from_sessio
         msg["reason"] = reason[:200]
     _append(msg)
     return msg
+
+
+# --- 보류(held) -----------------------------------------------------------------------
+
+
+def release(ids, request_id: str, released_by: str = "") -> list[dict]:
+    """사람이 「전달」한 맡아 둔 메시지를 큐에 넣는다. 결과는 메시지마다 `{id, status, reason?}`.
+
+    큐 항목의 재판정 단서에 `released`(결정한 요청 id)를 실어, 입력 직전 재판정이 받는 쪽 정책 대신 이 결정을 근거로 삼는다
+    (`msg_svc.recheck_queued`). 이미 결정됐거나(held 아님)·만료된 메시지는 건너뛴다 — 같은 결정의 재전송이 두 번 넣지 않는다."""
+    import queue_store
+    want = [i for i in (ids or []) if isinstance(i, str) and ID_RE.match(i)]
+    out: list[dict] = []
+    now = time.time()
+    for mid in want:
+        with _locked():
+            items = _read_unlocked()
+            m = next((x for x in items if x.get("id") == mid), None)
+            if m is None or m.get("status") != STATUS_HELD:
+                out.append({"id": mid, "status": (m or {}).get("status", "missing")})
+                continue
+            if now - float(m.get("created") or 0) >= HELD_TTL:
+                m["status"], m["updated"], m["reason"] = STATUS_EXPIRED, now, "보류 시간 초과"
+                _write_unlocked(items)
+                out.append({"id": mid, "status": STATUS_EXPIRED})
+                continue
+            m["status"], m["updated"] = STATUS_QUEUED, now
+            m["releasedBy"] = request_id
+            if released_by:
+                m["releasedByWho"] = released_by[:120]
+            _write_unlocked(items)
+        source = {"agentMsg": mid, "senderVerified": bool(m.get("senderVerified")),
+                  "authz": {"from": m.get("fromKey", ""), "to": m.get("toKey", ""), "released": request_id}}
+        r = queue_store.add(envelope(m), {"session": m["to"]["session"]}, source=source)
+        if not r.get("ok"):
+            set_status(mid, STATUS_BLOCKED, f"받는 쪽 큐에 넣지 못했습니다: {r.get('reason', '')}")
+            out.append({"id": mid, "status": STATUS_BLOCKED})
+            continue
+        with _locked():
+            items = _read_unlocked()
+            for x in items:
+                if x.get("id") == mid:
+                    x["queueItem"] = r["item"]["id"]
+            _write_unlocked(items)
+        out.append({"id": mid, "status": STATUS_QUEUED, "session": m["to"]["session"]})
+    return out
+
+
+def drop_held(ids, status: str = STATUS_DROPPED, reason: str = "") -> int:
+    """맡아 둔 메시지를 버린다(사람의 거부·보류 상한). 이미 결정된 것은 건드리지 않는다."""
+    want = {i for i in (ids or []) if isinstance(i, str)}
+    if not want:
+        return 0
+    n = 0
+    now = time.time()
+    with _locked():
+        items = _read_unlocked()
+        for x in items:
+            if x.get("id") in want and x.get("status") == STATUS_HELD:
+                x["status"], x["updated"] = status, now
+                if reason:
+                    x["reason"] = reason[:200]
+                n += 1
+        if n:
+            _write_unlocked(items)
+    return n
+
+
+def expire_held(alive_keys=None, now: float | None = None) -> int:
+    """오래된(`HELD_TTL`) 보류, 받는 세션이 사라진 보류를 `expired` 로 바꾼다. alive_keys=None 이면 시간만 본다."""
+    now = time.time() if now is None else now
+    live = None if alive_keys is None else set(alive_keys)
+    n = 0
+    with _locked():
+        items = _read_unlocked()
+        for x in items:
+            if x.get("status") != STATUS_HELD:
+                continue
+            old = now - float(x.get("created") or 0) >= HELD_TTL
+            gone = live is not None and x.get("toKey") and x.get("toKey") not in live
+            if old or gone:
+                x["status"], x["updated"] = STATUS_EXPIRED, now
+                x["reason"] = "보류 시간 초과" if old else "받는 세션이 사라짐"
+                n += 1
+        if n:
+            _write_unlocked(items)
+    return n
 
 
 def maybe_drain(session: str) -> bool:

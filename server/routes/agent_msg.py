@@ -11,8 +11,9 @@
 
 `VT_AUTHZ_ENFORCE=msg`(이면 보낸 쪽은 **인증된 호출자**다(unix socket 의 peer pid 체인 또는
 `X-Fsh-*` 헤더 + 소켓 소유 프로세스 확인). 본문의 pane/tmux/cwd 는 무시하고, 확인되지 않으면
-403 `identity_unverified`, 관계 없는 세션 앞으로는 사람이 승인하기 전까지 202 보류다
-(`authz/msg_svc.py` 머리말). 꺼짐이면 위의 옛 동작 그대로다.
+403 `identity_unverified`, 관계·승인이 없는 세션 앞으로는 받는 세션의 정책이 정한다 —
+받기면 그대로, 확인 후 받기면 메시지를 맡기고 202 `state: held`, 거부면 403 `inbound_refused`
+(`authz/inbound.py`·`authz/msg_svc.py` 머리말). 꺼짐이면 위의 옛 동작 그대로다.
 
 보낸 쪽 확인 여부(`senderVerified`, 2026-12 단계 1): 켜짐이면 언제나 true. 꺼짐이면 보낸 세션은 그대로 본문 주장으로
 정하되, 소켓 peer pid 나 `X-Fsh-*` 헤더로 서버가 같은 세션을 확인했을 때만 true — 확인 실패는 전송을 막지 않고 표시만 바꾼다.
@@ -126,10 +127,12 @@ def _claim_mismatch(body: dict, sender: _Sender) -> Optional[dict]:
     return None
 
 
-def _pending(req: dict) -> JSONResponse:
-    return JSONResponse({
-        "state": "pending", "requestId": req["id"].removeprefix("ap-"), "kind": "msg",
-        "reason": "사용자 승인 대기 중(메시지 보내기) — 승인되면 같은 호출을 다시 하세요"}, status_code=202)
+def _held(req: dict, msg: dict) -> dict:
+    """받는 쪽이 사람 확인 후 받는다 — 메시지는 이미 맡겨졌으니 다시 보내면 안 된다(HTTP 202)."""
+    return {"ok": True, "state": "held", "status": agent_msg.STATUS_HELD, "id": msg["id"], "conv": msg["conv"],
+            "hop": msg["hop"], "requestId": req["id"].removeprefix("ap-"), "kind": "msg",
+            "reason": tr("받는 세션이 사람 확인 후 받습니다 — 메시지는 맡겨졌으니 다시 보내지 마세요. "
+                         "결과는 read_messages 의 상태(held → queued·delivered 또는 dropped·expired)로 확인하세요")}
 
 
 async def _announce_request(rec: dict, names: dict) -> None:
@@ -232,17 +235,23 @@ async def send_message(request: Request):
         if to_session == from_session or (sender is not None and _key_of(rows, to_session) == sender.key):
             return _err("self", "자기 자신에게는 보낼 수 없습니다", 400)
         ticket = None
+        hold = None
         if enforced:
             denied = await _authorize_local(sender, to_session, rows, text)
             if isinstance(denied, JSONResponse):
                 return denied
-            ticket = denied
+            if isinstance(denied, _Hold):
+                hold = denied
+            else:
+                ticket = denied
         if req_key:
             prior = await asyncio.to_thread(agent_msg.seen_reserve, req_key, {"state": "pending"})
             if prior is not None:
                 if prior.get("state") == "done":
                     return {**(prior.get("result") or {}), "duplicate": True}
                 return _request_in_progress()
+        if hold is not None:
+            return await _send_held(hold, sender, me, from_session, to_session, text, reply_to, verified, rows, req_key)
         try:
             msg = await asyncio.to_thread(
                 agent_msg.receive, from_host="local", from_label=me["label"],
@@ -337,8 +346,71 @@ def _key_of(rows, session_name: str) -> str:
     return f"{row.sid}:{row.created}" if row else ""
 
 
+@dataclass
+class _Hold:
+    """받는 쪽 정책이 「확인 후 받기」로 정했다 — 메시지를 맡기고 사람의 결정을 기다린다."""
+    recv_key: str
+    alive: set
+    names: dict
+
+
+async def _send_held(hold: _Hold, sender: _Sender, me: dict, from_session: str, to_session: str, text: str,
+                     reply_to, verified: bool, rows, req_key: str):
+    """메시지를 `held` 로 기록하고 승인 요청(같은 보낸→받는 쌍이면 하나로)에 붙인다. 응답은 202 `state: held`."""
+    from authz.errors import ShareError
+    principal = f"agent:local/{sender.key}"
+    resource = f"msg:local/{hold.recv_key}"
+    meta = msg_svc.text_meta(text)
+    mid = uuid.uuid4().hex[:12]
+
+    async def undo(resp: JSONResponse) -> JSONResponse:
+        if req_key:
+            await asyncio.to_thread(agent_msg.seen_drop, req_key)
+        return resp
+
+    try:
+        rec, created = await asyncio.to_thread(msg_svc.request_access, sender.key, sender.name, hold.recv_key,
+                                               to_session, hold.alive, mid)
+    except ShareError as e:
+        await asyncio.to_thread(msg_svc.audit_op, "send", "denied", principal=principal, reason=e.code,
+                                resource=resource, **meta)
+        return await undo(JSONResponse(e.body(), status_code=e.status))
+    try:
+        msg = await asyncio.to_thread(
+            agent_msg.receive, from_host="local", from_label=me["label"], from_session=from_session,
+            to_session=to_session, text=text, reply_to=reply_to, msg_id=mid, sender_verified=verified,
+            hold=True, from_key=sender.key, to_key=hold.recv_key)
+    except agent_msg.MessageError as e:
+        await asyncio.to_thread(msg_svc.audit_op, "send", "rate_limited" if e.code == "rate_limited" else "denied",
+                                principal=principal, resource=resource, reason=e.code, **meta)
+        return await undo(_err(e.code, e.reason, e.status))
+    if rec.get("_dropped"):
+        await asyncio.to_thread(agent_msg.drop_held, rec["_dropped"], agent_msg.STATUS_DROPPED,
+                                tr("보류 상한을 넘어 오래된 것부터 버림"))
+    await asyncio.to_thread(msg_svc.audit_op, "request", "pending" if created else "pending_dup", principal=principal,
+                            resource=resource, decision="pending", approval_id=rec["id"], reason=msg_svc.INBOUND_HOLD,
+                            detail={"held": msg["id"], "hop": msg["hop"]}, **meta)
+    if created:
+        await _announce_request(rec, hold.names)
+    else:
+        await _announce_update(rec, hold.names)
+    resp = _held(rec, msg)
+    if req_key:
+        await asyncio.to_thread(agent_msg.seen_update, req_key, state="done", result=resp)
+    return JSONResponse(resp, status_code=202)
+
+
+async def _announce_update(rec: dict, names: dict) -> None:
+    """이미 떠 있는 요청에 메시지가 더 맡겨졌다 — 승인함이 미리보기를 새로 읽게 한다(알림 소리는 다시 내지 않는다)."""
+    try:
+        from authz import events as authz_events
+        await authz_events.emit(authz_events.request_event(msg_svc.request_view(rec, names)["id"], "msg"))
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f"메시지 요청 갱신 알림 실패: {e}")
+
+
 async def _authorize_local(sender: _Sender, to_session: str, rows, text: str):
-    """엔진 판정. 허용이면 `Ticket`, 아니면 보낼 응답(202 보류 / 403 / 503)."""
+    """엔진 판정. 허용이면 `Ticket`, 받는 쪽이 보류면 `_Hold`, 아니면 보낼 응답(403 / 503)."""
     recv_key = _key_of(rows, to_session)
     meta = msg_svc.text_meta(text)
     principal = f"agent:local/{sender.key}"
@@ -348,7 +420,7 @@ async def _authorize_local(sender: _Sender, to_session: str, rows, text: str):
         return _err("session_not_found", f"이 맥에 '{to_session}' 세션이 없습니다", 404)
     alive = {f"{r.sid}:{r.created}" for r in rows}
     try:
-        v = await asyncio.to_thread(msg_svc.authorize_local, sender.key, sender.name, recv_key, alive)
+        v = await asyncio.to_thread(msg_svc.authorize_local, sender.key, sender.name, recv_key, alive, to_session)
     except agent_msg.MessageError as e:
         await asyncio.to_thread(msg_svc.audit_op, "send", "denied", principal=principal, reason=e.code,
                                 resource=f"msg:local/{recv_key}", **meta)
@@ -357,23 +429,15 @@ async def _authorize_local(sender: _Sender, to_session: str, rows, text: str):
         v.ticket.ctx["via"] = v.relation or "grant"
         return v.ticket
     resource = f"msg:local/{recv_key}"
-    if v.reason not in ("not_related", "no_grant"):
+    if v.reason == msg_svc.INBOUND_HOLD:
+        return _Hold(recv_key, alive, {f"{r.sid}:{r.created}": r.name for r in rows})
+    if v.reason == msg_svc.INBOUND_REFUSE:
         await asyncio.to_thread(msg_svc.audit_op, "send", "denied", principal=principal, reason=v.reason,
                                 resource=resource, **meta)
-        return _err("forbidden", "메시지를 보낼 권한이 없습니다", 403)
-    from authz.errors import ShareError
-    names = {f"{r.sid}:{r.created}": r.name for r in rows}
-    try:
-        rec, created = await asyncio.to_thread(msg_svc.request_access, sender.key, sender.name, recv_key, to_session, alive)
-    except ShareError as e:
-        await asyncio.to_thread(msg_svc.audit_op, "send", "denied", principal=principal, reason=e.code,
-                                resource=resource, **meta)
-        return JSONResponse(e.body(), status_code=e.status)
-    await asyncio.to_thread(msg_svc.audit_op, "request", "pending" if created else "pending_dup", principal=principal,
-                            resource=resource, decision="pending", approval_id=rec["id"], **meta)
-    if created:
-        await _announce_request(rec, names)
-    return _pending(rec)
+        return _err("inbound_refused", tr("받는 세션이 다른 세션의 메시지를 받지 않도록 설정돼 있습니다 — 다시 보내지 마세요"), 403)
+    await asyncio.to_thread(msg_svc.audit_op, "send", "denied", principal=principal, reason=v.reason,
+                            resource=resource, **meta)
+    return _err("forbidden", "메시지를 보낼 권한이 없습니다", 403)
 
 
 @router.get("/api/agent/messages")

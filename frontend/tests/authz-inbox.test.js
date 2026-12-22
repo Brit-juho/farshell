@@ -98,9 +98,9 @@ test('선택지: 한 번만 / 이 세션 동안 / 거부 가 choice once|session
   await waitFor(() => !t.modal());
 });
 
-test('msg·peer: 「한 번만」은 막혀 있고 이유가 보인다 — 눌러도 요청이 나가지 않는다', async () => {
+test('peer: 「한 번만」은 막혀 있고 이유가 보인다 — 눌러도 요청이 나가지 않는다', async () => {
   const t = await setup();
-  t.entry.setPending([item('m1', 'msg', { preset: null, scopes: ['msg.send'] })]);
+  t.entry.setPending([item('p1', 'peer', { resource: { id: 'host:mac-b', label: 'mac-b' }, preset: null, scopes: ['session.view'] })]);
   const once = t.act('once');
   assert.ok(once.disabled);
   assert.strictEqual(once.getAttribute('aria-disabled'), 'true');
@@ -110,6 +110,30 @@ test('msg·peer: 「한 번만」은 막혀 있고 이유가 보인다 — 눌�
   once.click();
   await tick(20);
   assert.strictEqual(t.calls.length, 0);
+});
+
+test('msg: 맡아 둔 메시지를 보이고 「전달 · 이 상대는 이 세션 동안 바로 받기 · 버리기」로 정한다', async () => {
+  const log = [];
+  const t = await setup({ 'POST /api/authz/approvals/m1/decision': decideRoute(log, { ok: true, request: {}, grant: null, allowed: true, released: 2 }) });
+  const toasts = [];
+  t.window.showToast = (m) => toasts.push(m);
+  t.entry.setPending([item('m1', 'msg', {
+    preset: null, scopes: ['msg.send'], heldCount: 7,
+    held: [{ id: 'a', text: '<b>빌드 끝남</b>' }, { id: 'b', text: '두 번째' }],
+  })]);
+  assert.match(t.text(), /메시지 7건을 보냈습니다 — 받는 세션이 확인 후 받도록/);
+  assert.match(t.text(), /맡아 둔 메시지 7건/);
+  assert.match(t.text(), /그 밖에 5건 더/);
+  assert.strictEqual(t.modal().querySelector('.vt-authz-held b'), null, '본문은 이스케이프');
+  assert.deepStrictEqual([...t.modal().querySelectorAll('[data-act]')].map((b) => b.textContent),
+    ['버리기', '전달', '이 상대는 이 세션 동안 바로 받기']);
+  assert.ok([...t.modal().querySelectorAll('[data-act]')].every((b) => !b.disabled));
+  await tick(ARM);
+  t.act('once').click();
+  await waitFor(() => log.length === 1);
+  assert.deepStrictEqual(log[0].body, { decision: 'allow', choice: 'once' });
+  await waitFor(() => toasts.length === 1);
+  assert.match(toasts[0], /메시지 2건을 전달했습니다/);
 });
 
 test('share 의 「한 번만」이 서버에서 거절되면(choice_unavailable) 이유를 보이고 요청은 남는다', async () => {

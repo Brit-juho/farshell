@@ -202,12 +202,65 @@ async def list_grants(subject: str = Query("", max_length=200), resource: str = 
         raise HTTPException(503, "session_snapshot_unavailable")
     grants = await asyncio.to_thread(inbox.list_grants, snap, subject=subject, resource=resource, kind=kind)
     if session:
-        resources = {f"session:local/{s.key}" for s in snap.values() if s.name == session}
+        keys = {s.key for s in snap.values() if s.name == session}
+        resources = {f"session:local/{k}" for k in keys} | {f"msg:local/{k}" for k in keys}
         # Name-based resources are distinct from canonical tmux identity resources.
-        if resources:
+        if keys:
             resources.add(f"session:local/name:{session}")
-        grants = [g for g in grants if g.get("resource") in resources]
+        senders = {f"agent:local/{k}" for k in keys}
+        # 이 세션이 받는 메시지 권한(msg:local/<key>)과, 이 세션이 다른 세션에 바로 보낼 수 있는 메시지 권한(주체가 이 세션)을 함께.
+        grants = [g for g in grants if g.get("resource") in resources
+                  or (g.get("kind") == inbox.KIND_MSG and (g.get("subject") or {}).get("id") in senders)]
     return {"grants": grants}
+
+
+# --- 받는 쪽 메시지 정책 (authz/inbound.py) ---------------------------------------------------------
+
+
+def _session_row(name: str):
+    import share_identity
+    rows = share_identity.list_pane_rows()
+    if rows is None:
+        raise ShareError("tmux_unavailable", tr("tmux 세션 목록을 읽지 못했습니다"), 503)
+    row = next((r for r in rows if r.name == name), None)
+    if row is None:
+        raise ShareError("session_not_found", tr("그런 세션이 없습니다"), 404)
+    return row, {f"{r.sid}:{r.created}" for r in rows}
+
+
+@human_router.get("/api/authz/inbound")
+async def get_inbound(session: str = Query(..., min_length=1, max_length=200)):
+    """세션 하나의 메시지 받기 정책 — `{session, policy, effective, why, sessionClass, enforced}`. `effective` 는 auto 일 때
+    「권한 확인을 하는 세션이 보내면」 지금 어떻게 되는지(accept|hold)다. 메시지 권한 검사가 꺼져 있으면 정책은 쓰이지 않는다."""
+    from authz import inbound
+    try:
+        row, alive = await asyncio.to_thread(_session_row, session)
+    except ShareError as e:
+        return _err(e)
+    await asyncio.to_thread(inbound.purge, alive)
+    info = await asyncio.to_thread(inbound.describe, f"{row.sid}:{row.created}", row.name)
+    return {"session": row.name, "enforced": msg_svc.enforced(), **info}
+
+
+@human_router.put("/api/authz/inbound")
+async def put_inbound(request: Request):
+    """사람만 바꾼다. 본문 `{session, policy: auto|accept|hold|refuse}`. 감사 체인에 먼저 쓰고(못 쓰면 503) 저장한다."""
+    from authz import inbound
+    body = await _body(request)
+    session, policy = body.get("session"), body.get("policy")
+    if not isinstance(session, str) or not 0 < len(session) <= 200:
+        return _err(ShareError("bad_target", tr("session 이 필요합니다"), 400))
+    actor = _actor(request)
+    if actor is None:
+        return _err(ShareError("human_session_required", tr("사람(브라우저 로그인 세션)만 바꿀 수 있습니다"), 403))
+    try:
+        row, alive = await asyncio.to_thread(_session_row, session)
+        key = f"{row.sid}:{row.created}"
+        res = await asyncio.to_thread(inbound.set_policy, key, row.name, policy, actor.id)
+    except ShareError as e:
+        return _err(e)
+    info = await asyncio.to_thread(inbound.describe, key, row.name)
+    return {"ok": True, "session": row.name, "enforced": msg_svc.enforced(), "previous": res["previous"], **info}
 
 
 _chain_cache: dict = {"sig": None, "val": None}
@@ -309,7 +362,12 @@ async def decide_approval(approval_id: str, request: Request):
             out = {"ok": True, "request": res["request"], "grant": res["grant"], "grantId": res.get("grantId")}
             if res.get("replayed"):
                 out["replayed"] = True
-        elif kind in (inbox.KIND_MSG, inbox.KIND_PEER):
+        elif kind == inbox.KIND_MSG:
+            # 메시지: once = 맡아 둔 메시지만 전달(「전달」), session = 이 상대는 이 세션 동안 바로 받기 + 전달, deny = 버리기.
+            if ttl is not None or scopes:
+                raise ShareError("choice_unsupported", tr("메시지 요청은 기간·범위 조정을 지원하지 않습니다"), 400)
+            out = await share_routes.decide_core(approval_id, decision, None, request, choice)
+        elif kind == inbox.KIND_PEER:
             if choice == "once" or ttl is not None or scopes:
                 raise ShareError("choice_unsupported", tr("이 종류의 요청은 허용/거절만 받습니다 — 한 번만·기간·범위 조정은 지원하지 않습니다"), 400)
             out = await share_routes.decide_core(approval_id, decision, None, request)
@@ -333,7 +391,8 @@ async def decide_approval(approval_id: str, request: Request):
         return out
     if kind == inbox.KIND_GENERIC and not out.get("replayed"):
         await share_routes._resolved(approval_id, kind, "allowed" if out.get("grant") else "denied")
-    return {**out, "id": approval_id, "kind": kind, "state": "allowed" if out.get("grant") else "denied"}
+    allowed = out.get("allowed") if "allowed" in out else bool(out.get("grant"))
+    return {**out, "id": approval_id, "kind": kind, "state": "allowed" if allowed else "denied"}
 
 
 async def _decide_pair(approval_id: str, body: dict, request: Request):
