@@ -248,14 +248,29 @@ def _decide(p: P.Principal, resource: str, ctx: dict, peer_grant: Optional[dict]
     return d
 
 
-def authorize_local(sender_key: str, sender_name: str, recv_key: str, alive: Optional[Iterable[str]]) -> Verdict:
-    """`msg.send` on `msg:local/<받는 key>` — 관계가 있거나 grant 가 있으면 허용. 거부 사유 `not_related`(= grant 도 없음)."""
+INBOUND_HOLD, INBOUND_REFUSE = "inbound_hold", "inbound_refuse"
+
+
+def authorize_local(sender_key: str, sender_name: str, recv_key: str, alive: Optional[Iterable[str]],
+                    recv_name: str = "") -> Verdict:
+    """`msg.send` on `msg:local/<받는 key>`.
+
+    관계(위임·pair)나 grant 가 있으면 엔진이 허용한다. 둘 다 없으면 받는 세션의 정책(`authz/inbound.py`)이 정한다:
+    accept 면 허용(`relation="inbound"`), hold 면 거부 사유 `inbound_hold`(사람 확인 후 전달), refuse 면 `inbound_refuse`.
+    `recv_name` 이 비면(큐 재판정처럼 이름을 모르는 호출) auto 판정은 받는 쪽을 모름으로 본다."""
     p = P.agent(sender_key, name=sender_name)
     rel = relation(sender_key, recv_key)
     resource = f"msg:local/{recv_key}"
     ctx = {"msg": {"related": rel is not None, "relation": rel}, "alive": None if alive is None else set(alive)}
     d = _decide(p, resource, ctx)
-    return Verdict(d.allow, d.reason, d.grant_id, rel, Ticket(p, resource, ctx) if d.allow else None)
+    if d.allow or d.reason not in ("not_related", "no_grant"):
+        return Verdict(d.allow, d.reason, d.grant_id, rel, Ticket(p, resource, ctx) if d.allow else None)
+    from . import inbound
+    verdict = inbound.decide(sender_name, recv_key, recv_name)
+    ctx["inbound"] = {k: verdict[k] for k in ("action", "policy", "why")}
+    if verdict["action"] == inbound.ACCEPT:
+        return Verdict(True, "inbound_accept", None, "inbound", Ticket(p, resource, ctx))
+    return Verdict(False, INBOUND_HOLD if verdict["action"] == inbound.HOLD else INBOUND_REFUSE, None, None, None)
 
 
 def authorize_peer(grant: dict) -> Verdict:
@@ -274,7 +289,10 @@ def queue_authz(ticket: Optional[Ticket]) -> Optional[dict]:
         return None
     if ticket.principal.kind == P.PEER:
         return {"peer": ticket.principal.attrs.get("peer_id", "")}
-    return {"from": ticket.principal.attrs.get("key", ""), "to": ticket.resource.removeprefix("msg:local/")}
+    out = {"from": ticket.principal.attrs.get("key", ""), "to": ticket.resource.removeprefix("msg:local/")}
+    if ticket.ctx.get("released"):
+        out["released"] = str(ticket.ctx["released"])
+    return out
 
 
 def recheck_queued(src: dict, item_id: str = "") -> Optional[str]:
@@ -291,13 +309,38 @@ def recheck_queued(src: dict, item_id: str = "") -> Optional[str]:
         ok, principal, resource = bool(v and v.allow), f"peer:{a['peer']}", "msg:local/-"
     else:
         sender, recv = str(a.get("from") or ""), str(a.get("to") or "")
-        v = authorize_local(sender, "", recv, None)
+        if a.get("released") and _released_ok(mid, sender, recv, str(a["released"])):
+            return None                          # 사람이 보류에서 꺼낸 메시지 — 그 결정이 근거다
+        names = _session_names()
+        v = authorize_local(sender, names.get(sender, ""), recv, None, names.get(recv, ""))
         ok, principal, resource = v.allow, f"agent:local/{sender}", f"msg:local/{recv}"
+        if not ok and v.reason in (INBOUND_HOLD, INBOUND_REFUSE):
+            audit_op("queue", "denied", principal=principal, resource=resource, reason=v.reason, decision="deny",
+                     detail={"id": mid, "item": item_id})
+            return v.reason
     if ok:
         return None
     audit_op("queue", "denied", principal=principal, resource=resource, reason="grant_revoked", decision="deny",
              detail={"id": mid, "item": item_id})
     return "grant_revoked"
+
+
+def _session_names() -> dict:
+    """세션 key → tmux 이름(큐 재판정의 auto 판정용). 못 읽으면 빈 사전(= 모름 → hold 쪽)."""
+    try:
+        import share_identity
+        return {f"{r.sid}:{r.created}": r.name for r in share_identity.list_pane_rows() or []}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _released_ok(mid: str, sender: str, recv: str, request_id: str) -> bool:
+    """보류에서 꺼낸 메시지인가 — 메시지 기록이 그 결정(요청 id)과 보낸·받는 세션을 함께 갖고 있어야 한다."""
+    if not mid:
+        return False
+    import agent_msg
+    m = agent_msg.get(mid)
+    return bool(m and m.get("releasedBy") == request_id and m.get("fromKey") == sender and m.get("toKey") == recv)
 
 
 def check_rate(ticket: Ticket, from_host: str, now: Optional[float] = None) -> None:
@@ -307,6 +350,13 @@ def check_rate(ticket: Ticket, from_host: str, now: Optional[float] = None) -> N
     now = time.time() if now is None else now
     with am._rate_lock:
         hits = limits.recent(am._rate, from_host, now)
+        if (ticket.ctx.get("inbound") or {}).get("action") == "accept":
+            # 받는 쪽 정책이 허용한 메시지 — 엔진 규칙에는 근거가 없으므로(관계·grant 없음) 같은 카운터로 한도만 센다.
+            if len(hits) < am.RATE_PER_MIN:
+                limits.record(am._rate, from_host, hits, now)
+                return
+            am._rate[from_host] = hits
+            raise _err("rate_limited", f"{from_host}에서 온 메시지가 너무 많습니다 (분당 {am.RATE_PER_MIN}건)", 429)
         ctx = {**ticket.ctx, "counts": {SCOPE: len(hits)}, "limits": {SCOPE: am.RATE_PER_MIN}}
         d = _decide(ticket.principal, ticket.resource, ctx, ticket.peer_grant)
         if d.allow:
@@ -367,7 +417,29 @@ def request_view(rec: dict, names: Optional[dict] = None) -> dict:
          "decided": rec.get("decided"),
          "agent": {"name": a_name, "id": ak.rpartition(":")[0]},
          "target": {"nick": t_name, "mode": None, "name": t_name, "id": tk.rpartition(":")[0]}}
+    held = [h for h in (rec.get("held") or []) if isinstance(h, str)]
+    if held:
+        v["held"] = _held_previews(held)
+        v["heldCount"] = len(held)
     return v
+
+
+PREVIEW_CHARS = 200
+PREVIEW_MAX = 5
+
+
+def _held_previews(ids: list) -> list:
+    """맡아 둔 메시지의 앞부분(최근 `PREVIEW_MAX` 건, 각 `PREVIEW_CHARS` 자) — 사람이 무엇을 전달할지 보고 정한다."""
+    try:
+        import agent_msg
+        out = []
+        for mid in ids[-PREVIEW_MAX:]:
+            m = agent_msg.get(mid)
+            if m and m.get("status") == agent_msg.STATUS_HELD:
+                out.append({"id": mid, "text": str(m.get("text") or "")[:PREVIEW_CHARS], "created": m.get("created")})
+        return out
+    except Exception:  # noqa: BLE001 — 미리보기 실패가 승인함을 막으면 안 된다
+        return []
 
 
 def grant_view(rec: dict, names: Optional[dict] = None) -> dict:
@@ -383,9 +455,16 @@ def _rid(rec: dict) -> str:
     return _raw(rec)
 
 
+MAX_HELD_PER_REQUEST = 100
+
+
 def request_access(sender_key: str, sender_name: str, recv_key: str, recv_name: str,
-                   alive: Optional[Iterable[str]]) -> tuple[dict, bool]:
-    """보류 요청 하나. (요청 레코드, 새로 만들었는가). 같은 (보낸→받는) 쌍은 하나로 합친다. 쿨다운 중이면 403, 한도 초과면 429."""
+                   alive: Optional[Iterable[str]], held_id: Optional[str] = None) -> tuple[dict, bool]:
+    """보류 요청 하나. (요청 레코드, 새로 만들었는가). 같은 (보낸→받는) 쌍은 하나로 합친다. 쿨다운 중이면 403, 한도 초과면 429.
+
+    `held_id`: 받는 쪽 정책이 맡아 둔 메시지 id(`agent_msg` 기록, status `held`). 요청의 `held` 목록에 붙고, 사람이 결정하면
+    그 메시지들이 전달되거나(허용) 버려진다(거부). 한 요청에 `MAX_HELD_PER_REQUEST` 건까지 — 넘으면 가장 오래된 것을 뺀다
+    (`dropped` 목록으로 돌려준다, 호출자가 기록을 `dropped` 로 바꾼다)."""
     now = time.time()
     if not (_safe_key(sender_key) and _safe_key(recv_key)):
         raise ShareError("bad_target", tr("세션 key 가 올바르지 않습니다"), 400)
@@ -408,12 +487,23 @@ def request_access(sender_key: str, sender_name: str, recv_key: str, recv_name: 
                     raise ShareError("request_denied",
                                      f"사용자가 거부했습니다 — {max(wait, 1)}초 뒤에 다시 요청할 수 있습니다",
                                      403, state="denied", retryAfter=max(wait, 1))
-                return r, False
+                dropped: list = []
+                if held_id:
+                    held = [h for h in (r.get("held") or []) if isinstance(h, str)] + [held_id]
+                    dropped = held[:-MAX_HELD_PER_REQUEST] if len(held) > MAX_HELD_PER_REQUEST else []
+                    r["held"] = held[-MAX_HELD_PER_REQUEST:]
+                    r["expires"] = max(float(r.get("expires") or 0), now + REQUEST_TTL)
+                out = dict(r)
+                if dropped:
+                    out["_dropped"] = dropped
+                return out, False
         reqs = msg_requests(docs)
         mine = sum(1 for r in reqs if r.get("state") == "pending" and r.get("subject_session") == sender_key)
         if mine >= MAX_PENDING_PER_AGENT or len(reqs) >= MAX_REQUESTS:
             raise ShareError("too_many_requests", "대기 중인 승인 요청이 너무 많습니다 — 사용자가 처리한 뒤 다시 하세요", 429)
         rec = _request_rec(f"{REQ_PREFIX_ID}{uuid.uuid4().hex[:12]}", sender_key, recv_key, sender_name, recv_name, now, lineage)
+        if held_id:
+            rec["held"] = [held_id]
         docs["approvals"]["items"].append(rec)
         return dict(rec), True
 
@@ -442,11 +532,17 @@ def owns_grant(grant_id: str) -> bool:
 
 
 def decide(request_id: str, decision: str, level: Optional[str], actor: Optional[P.Principal],
-           alive: Optional[Iterable[str]], names: Optional[dict] = None) -> dict:
-    """사람의 결정. allow(grant 생성) 또는 deny(쿨다운 시작). 결과 `{request, grant, grantId}`.
-    에이전트·cli·peer·무인증은 승인할 수 없다(`approvals.check_authority`)."""
+           alive: Optional[Iterable[str]], names: Optional[dict] = None, choice: Optional[str] = None) -> dict:
+    """사람의 결정. 결과 `{request, grant, grantId, allowed, held}`.
+
+    - deny: 쿨다운 시작, 맡아 둔 메시지(`held`)는 호출자가 버린다.
+    - allow + choice `once`: grant 없이 맡아 둔 메시지만 전달한다(「전달」).
+    - allow + choice `session`(기본): 보내는→받는 세션 grant(두 세션이 살아 있는 동안) + 맡아 둔 메시지 전달.
+    에이전트·cli·peer·무인증은 승인할 수 없다(`approvals.check_authority`). 메시지 전달·버림은 호출자가 `held` 로 한다."""
     if decision not in ("allow", "deny"):
         raise ShareError("bad_decision", tr("decision 은 allow 또는 deny 입니다"), 400)
+    if choice not in (None, "once", "session", "deny"):
+        raise ShareError("bad_choice", tr("choice 는 once, session, deny 중 하나입니다"), 400)
     if level not in (None, "read", "msg"):
         raise ShareError("bad_level", tr("메시지 요청에는 level 이 필요 없습니다"), 400)
     now = time.time()
@@ -468,23 +564,33 @@ def decide(request_id: str, decision: str, level: Optional[str], actor: Optional
         who = actor.id
         base_audit = {"principal": who, "resource": req["resource"], "scopes": [SCOPE], "approval_id": req["id"],
                       "reason": f"agent={req.get('subject_name', '')}"}
+        held = [h for h in (req.get("held") or []) if isinstance(h, str)]
         if decision == "deny":
-            denied = {**req, "state": "denied", "decided": now, "cooldown_until": now + DENY_COOLDOWN}
+            denied = {**req, "state": "denied", "decided": now, "cooldown_until": now + DENY_COOLDOWN, "held": []}
             _audit_strict({**base_audit, "action": "msg.decide", "decision": "deny", "result": "denied",
-                           "detail": {"request": _rid(req)}})
+                           "detail": {"request": _rid(req), "held": len(held)}})
             _replace(docs["approvals"]["items"], req, denied)
-            out = {"request": request_view(denied, names), "grant": None, "grantId": None}
+            out = {"request": request_view(denied, names), "grant": None, "grantId": None, "allowed": False, "held": held}
             docs["approvals"]["items"].append(approvals.resolved_record(SOURCE, rid, req, "deny", None, now, out, ()))
+            return out
+        view = request_view(req, names)
+        if choice == "once":
+            _audit_strict({**base_audit, "action": "msg.decide", "decision": "allow", "result": "allowed",
+                           "detail": {"request": _rid(req), "choice": "once", "held": len(held)}})
+            docs["approvals"]["items"] = [a for a in docs["approvals"]["items"] if a is not req]
+            out = {"request": view, "grant": None, "grantId": None, "allowed": True, "held": held}
+            docs["approvals"]["items"].append(approvals.resolved_record(SOURCE, rid, req, "allow", None, now, out, ()))
             return out
         old = next((g for g in msg_grants(docs) if g.get("subject_session") == req["subject_session"]
                     and g.get("resource_session") == req["resource_session"]), None)
         new = old or _grant_rec(uuid.uuid4().hex[:12], req, who, now)
         _audit_strict({**base_audit, "action": "msg.decide", "decision": "allow", "result": "allowed",
-                       "grant_id": new["id"], "detail": {"request": _rid(req), "escalation": ["new_grant"] if old is None else []}})
+                       "grant_id": new["id"], "detail": {"request": _rid(req), "held": len(held),
+                                                         "escalation": ["new_grant"] if old is None else []}})
         if old is None:
             docs["grants"]["items"].append(new)
         docs["approvals"]["items"] = [a for a in docs["approvals"]["items"] if a is not req]
-        out = {"request": request_view(req, names), "grant": grant_view(new, names), "grantId": new["id"]}
+        out = {"request": view, "grant": grant_view(new, names), "grantId": new["id"], "allowed": True, "held": held}
         docs["approvals"]["items"].append(approvals.resolved_record(SOURCE, rid, req, "allow", None, now, out, (SCOPE,)))
         return out
 

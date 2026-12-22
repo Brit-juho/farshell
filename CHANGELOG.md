@@ -12,6 +12,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- Each session decides how it receives agent messages from sessions it has no relation with (with `VT_AUTHZ_ENFORCE=msg`): 「공유 및 권한」 → 「메시지 받기」 offers auto (default), accept, hold and refuse. Auto accepts when the receiving agent asks for permissions and so does the sender, and holds otherwise (also while the receiver's mode is not known yet, e.g. right after a server restart). Held messages are kept by the server and shown in the approval window with a preview; 「전달」 delivers them once, 「이 상대는 이 세션 동안 바로 받기」 also lets this pair through until either session ends, 「버리기」 drops them. Senders no longer have to resend after approval, and a toast confirms the decision. Message permissions now also appear in 「공유 및 권한」. New API `GET`/`PUT /api/authz/inbound`.
+
 - Restart agents together: the agent settings window has "Restart all agents on <host>". It lists that Mac's Claude and Codex sessions (with the reason when one cannot be restarted), lets you untick any, and schedules the same safe restart as the single-session button for each — wait until the session is idle with an empty prompt (up to 60 minutes in a batch), exit normally and resume the same conversation, at most 3 restarting at once. Waiting restarts can be cancelled together and failed ones retried. For another Mac, the whole list is one approval in that Mac's FarShell. After a settings change that needs a restart, the window offers it.
 
 - Resume an ended conversation with a chosen account (Claude: the conversation is copied into that account's folder, the original is kept) and/or with permission checks skipped (bypass). New items in the ended-conversation menu: "Resume with an account…", "Resume with bypass", and both; bypass asks for confirmation first. Human browser sessions only.
@@ -20,6 +22,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Changed
 
+- The agent access request window no longer closes when you click outside it, so a stray click cannot hide pending requests until the next one arrives. The X button, Esc and 「나중에」 (Later) still close it.
 - Repository marks: 41 icons (was 17) and 12 colors (was 6). The new colors (orange, lime, teal, indigo, pink) mix two of the theme's terminal colors so they follow every skin; gray uses the secondary text color. Saved marks are unchanged.
 - The time on a session row now counts the whole turn: while working it runs from the moment you sent the prompt (it no longer restarts at every tool), and when done it shows how long the turn took, from prompt to finish, and stays put. Waiting rows still show how long they have waited. The hover card on the collapsed rail adds how long ago the turn finished ("took 12 min · done 3 min ago"). The server records the turn end as `turn_end_at` next to the existing `prompt_at`.
 - Repositories with running sessions stand out: the session count on the repository head (desktop rail and phone) is now a green "running" badge with a dot. Repositories without sessions look the same as before.

@@ -495,12 +495,12 @@ async def decide_request(request_id: str, request: Request):
     return await decide_core(request_id, body.get("decision"), level, request)
 
 
-async def decide_core(request_id: str, decision, level, request: Request):
+async def decide_core(request_id: str, decision, level, request: Request, choice: Optional[str] = None):
     """결정 한 건 — 옛 `/api/agent/share/requests/{id}/decision` 과 새 `/api/authz/approvals/{id}/decision` 이 같이 쓴다.
-    응답은 성공이면 dict(`ok`, `request`, `grant`, …), 실패면 JSONResponse 다."""
+    응답은 성공이면 dict(`ok`, `request`, `grant`, …), 실패면 JSONResponse 다. `choice` 는 메시지 요청에만 쓴다."""
     snap = await asyncio.to_thread(agent_share.snapshot)
     if msg_svc.enforced() and msg_svc.owns_request(request_id):
-        return await _decide_msg(request_id, decision, level, request)
+        return await _decide_msg(request_id, decision, level, request, choice)
     if host_grant_svc.enforced() and host_grant_svc.owns_request(request_id):
         return await _decide_peer(request_id, decision, level, request)
     try:
@@ -525,8 +525,9 @@ async def decide_core(request_id: str, decision, level, request: Request):
     return out
 
 
-async def _decide_msg(request_id: str, decision, level, request: Request):
-    """에이전트 간 메시지 보내기 요청의 결정. 승인권은 사람(브라우저 로그인 세션)뿐이다."""
+async def _decide_msg(request_id: str, decision, level, request: Request, choice: Optional[str] = None):
+    """에이전트 간 메시지 요청의 결정. 승인권은 사람(브라우저 로그인 세션)뿐이다.
+    맡아 둔 메시지는 허용이면 큐로(`agent_msg.release`), 거부면 버린다(`drop_held`). 재전송(replayed)은 다시 하지 않는다."""
     from authz import principals as P
     try:
         actor = P.from_request(request)
@@ -534,14 +535,25 @@ async def _decide_msg(request_id: str, decision, level, request: Request):
         actor = None
     alive, names = await asyncio.to_thread(_msg_alive_names)
     try:
-        res = await asyncio.to_thread(msg_svc.decide, request_id, decision, level, actor, alive, names)
+        res = await asyncio.to_thread(msg_svc.decide, request_id, decision, level, actor, alive, names, choice)
     except ShareError as e:
         return _err(e)
-    allowed = res["grant"] is not None
+    allowed = bool(res.get("allowed", res["grant"] is not None))
+    base = {"ok": True, "request": res["request"], "grant": res["grant"], "grantId": res["grantId"], "allowed": allowed}
     if res.get("replayed"):
-        return {"ok": True, "request": res["request"], "grant": res["grant"], "grantId": res["grantId"], "replayed": True}
+        return {**base, "replayed": True}
+    import agent_msg
+    held = res.get("held") or []
+    if allowed:
+        rid = res["request"]["id"]
+        out = await asyncio.to_thread(agent_msg.release, held, rid, actor.id if actor else "")
+        for sess in {o["session"] for o in out if o.get("status") == agent_msg.STATUS_QUEUED and o.get("session")}:
+            agent_msg.maybe_drain(sess)
+        base["released"] = sum(1 for o in out if o.get("status") == agent_msg.STATUS_QUEUED)
+    elif held:
+        base["dropped"] = await asyncio.to_thread(agent_msg.drop_held, held, agent_msg.STATUS_DROPPED, tr("사람이 거부"))
     await _resolved(res["request"]["id"], "msg", "allowed" if allowed else "denied")
-    return {"ok": True, "request": res["request"], "grant": res["grant"], "grantId": res["grantId"]}
+    return base
 
 
 async def _decide_peer(request_id: str, decision, level, request: Request):

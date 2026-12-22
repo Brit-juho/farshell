@@ -4,7 +4,9 @@
 여기는 켜졌을 때만 성립하는 성질:
 
   - 보낸 쪽 = 인증된 호출자. 본문이 다른 칸을 주장해도 무시하고 감사에 `claim_mismatch` 만 남긴다. 확인 못 하면 403.
-  - 관계(위임 부모↔자식·형제, **열린** 위임만)는 승인 없이, 그 밖은 쌍별 grant — 202 → 사람 승인 → 전송 → 철회 → 다시 202.
+  - 관계(위임 부모↔자식·형제, **열린** 위임만)는 승인 없이, 그 밖은 받는 쪽 정책(auto 기본, 받는 쪽 모드를 모르면 보류).
+    보류는 202 `held` 로 맡겨 두고 사람이 승인하면 그 메시지를 전달(다시 보낼 필요 없음) → 쌍별 grant → 철회 → 다시 보류.
+    정책 자체의 성질은 `test_msg_inbound.py`.
     거절 쿨다운·대기 한도/만료·에이전트는 승인할 수 없음.
   - 받는 쪽(peer): hosts.json 의 등급×agentMessages 결과가 옛 검사와 같다. 분당 한도·hop 상한도 같다.
   - 꺼 두면 옛 동작(롤백), 감사는 내용 없이 해시 체인에, `fsh migrate-auth --verify` 는 깨끗하다.
@@ -107,14 +109,17 @@ def test_parent_and_child_send_without_approval(world):
 
 
 def test_unrelated_sender_gets_202_and_nothing_is_queued(world):
+    # 받는 세션(target)은 훅이 권한 모드를 알려 준 적이 없다 → auto 가 「모름」으로 보고 맡아 둔다(held). 큐에는 안 들어간다.
     import queue_store
     status, body = raw_send(world, "agent-a", "target", SECRET_TEXT)
-    assert status == 202 and body["state"] == "pending" and body["requestId"].startswith("ms-")
-    assert "승인" in body["reason"]
-    assert stored_messages() == [] and queue_store.list_items() == []
-    # 같은 쌍의 되풀이는 같은 요청 하나
+    assert status == 202 and body["state"] == "held" and body["requestId"].startswith("ms-")
+    assert "다시 보내지" in body["reason"]
+    assert [(m["status"], m["text"]) for m in stored_messages()] == [("held", SECRET_TEXT)]
+    assert queue_store.list_items() == []
+    # 같은 쌍의 되풀이는 같은 요청 하나(맡긴 메시지는 둘)
     s2, b2 = raw_send(world, "agent-a", "target", "again")
-    assert s2 == 202 and b2["requestId"] == body["requestId"]
+    assert s2 == 202 and b2["requestId"] == body["requestId"] and b2["id"] != body["id"]
+    assert [m["status"] for m in stored_messages()] == ["held", "held"]
     st, reqs = human_json(world, "GET", "/api/agent/share/requests")
     assert st == 200 and [(r["id"], r["kind"], r["agent"]["name"], r["target"]["name"]) for r in reqs["requests"]] == \
         [(body["requestId"], "msg", "agent-a", "target")]
@@ -250,9 +255,12 @@ def test_grant_lifecycle_request_approve_send_revoke_pending_again(world):
                             headers=hdrs(world, "agent-a")))
     assert forged["status"] == 403
     assert raw_send(world, "agent-a", "target")[0] == 202
-    # 사람이 승인
+    # 사람이 승인 — 맡아 둔 두 건(첫 보내기, 위의 되풀이)이 큐로 간다. 에이전트는 다시 보낼 필요가 없다.
+    import queue_store
     st, dec = human_json(world, "POST", f"/api/agent/share/requests/{rid}/decision", {"decision": "allow", "level": "read"})
     assert st == 200 and dec["ok"] and dec["grant"]["kind"] == "msg" and dec["grantId"].startswith("gm-")
+    assert dec["released"] == 2 and len(queue_store.list_items()) == 2
+    assert [m["status"] for m in stored_messages()] == ["queued", "queued"]
     gid = dec["grantId"]
     assert human_json(world, "GET", "/api/agent/share/requests")[1]["requests"] == []
     # 승인된 쌍은 보낼 수 있다(반대 방향·다른 쌍은 아니다)
@@ -279,10 +287,10 @@ def test_grant_lifecycle_request_approve_send_revoke_pending_again(world):
 def test_deny_starts_a_cooldown_then_expires(world, monkeypatch):
     _, body = raw_send(world, "agent-a", "target")
     st, dec = human_json(world, "POST", f"/api/agent/share/requests/{body['requestId']}/decision", {"decision": "deny"})
-    assert st == 200 and dec["grant"] is None
+    assert st == 200 and dec["grant"] is None and dec["dropped"] == 1
     status, denied = raw_send(world, "agent-a", "target")
     assert status == 403 and denied["error"] == "request_denied" and 0 < denied["retryAfter"] <= 300
-    assert stored_messages() == []
+    assert [m["status"] for m in stored_messages()] == ["dropped"]          # 쿨다운 중 보낸 것은 맡지도 않는다
     # 쿨다운이 끝나면 새 요청
     from authz import msg_svc
     real = time.time

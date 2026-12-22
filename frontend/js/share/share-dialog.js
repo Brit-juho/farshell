@@ -5,6 +5,7 @@ import { closePanel } from '../panels/panel.js';
 import { vtEsc } from '../core/api.js';
 import { shareApi } from './share-api.js';
 import { mountGrants } from '../authz/grants.js';
+import { mountInbound } from '../authz/inbound.js';
 import {
   validateNick, suggestNick, normalizeMode, SESSION_NAME_RE, MODE_LABEL, MODE_HELP, WARNING_LINES, UNSHARE_NOTE,
   errorText,
@@ -46,7 +47,8 @@ export function openShareDialog(name, share, { access = false } = {}) {
     let settled = false;
     let busy = false;
     let grants;
-    const finish = () => { grants?.dispose(); if (!settled) { settled = true; resolve(result); } };
+    let inbound;
+    const finish = () => { grants?.dispose(); inbound?.dispose(); if (!settled) { settled = true; resolve(result); } };
     const { body } = openDialog({
       id,
       title: access ? t('공유 및 권한 · {name}', { name: label }) : editing ? t('공유 설정 · {name}', { name: label }) : t('에이전트와 공유 · {name}', { name: label }),
@@ -75,9 +77,13 @@ export function openShareDialog(name, share, { access = false } = {}) {
           <button type="button" class="vt-btn lg solid vt-share-ok">${editing ? t('저장') : t('공유')}</button>
         </div></div>
         ${access ? `${!shareable ? `<p class="vt-authz-note">${t('이 세션 이름은 공유를 지원하지 않습니다. 권한은 아래에서 확인할 수 있습니다.')}</p>` : ''}
+          <section class="vt-session-access-inbound" aria-label="${t('메시지 받기')}">
+            <h3 class="vt-authz-h">${t('메시지 받기')}</h3>
+            <div class="vt-session-inbound"></div>
+          </section>
           <section class="vt-session-access-grants" aria-label="${t('이 세션에 허용된 권한')}">
             <h3 class="vt-authz-h">${t('이 세션에 허용된 권한')}</h3>
-            <p class="vt-authz-note">${t('이 세션을 직접 대상으로 하는 권한입니다. 전체 권한과 승인 대기는 설정의 권한에서 확인하세요.')}</p>
+            <p class="vt-authz-note">${t('이 세션을 대상으로 하는 권한과, 이 세션이 다른 세션에 바로 보낼 수 있는 메시지 권한입니다. 전체 권한과 승인 대기는 설정의 권한에서 확인하세요.')}</p>
             <div class="vt-session-grants"></div>
           </section>` : ''}`,
     });
@@ -130,6 +136,7 @@ export function openShareDialog(name, share, { access = false } = {}) {
 
     if (access) {
       grants = mountGrants(body.querySelector('.vt-session-grants'), { session: name });
+      inbound = mountInbound(body.querySelector('.vt-session-inbound'), { session: name });
       body.querySelector('.vt-share-unshare')?.addEventListener('click', async () => {
         if (busy) return;
         busy = true; refresh();

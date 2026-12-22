@@ -306,6 +306,8 @@ _ROWS: tuple = (
     ("POST", "/api/authz/requests", sock_("authz.request")),
     ("GET", "/api/authz/requests", sock_()),
     ("GET", "/api/authz/my-grants", sock_()),
+    ("GET", "/api/authz/inbound", human()),
+    ("PUT", "/api/authz/inbound", human()),
     ("GET", "/api/authz/leases", human()),
     ("DELETE", "/api/authz/leases/{lease_id}", human()),
 # --- routes/leases.py

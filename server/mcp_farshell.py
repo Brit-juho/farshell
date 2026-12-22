@@ -59,7 +59,8 @@ TOOLS = [
             "그 맥에서 이 맥에 control 등급과 에이전트 메시지 수신(fsh host allow-agent)을 켜 "
             "둬야 한다. 받은 '요청'에 결과를 알릴 때는 reply_to에 그 메시지 id를 넣는다. "
             "받은 것이 '답장'이면 다시 답장하지 않는다 — 이어서 물어볼 게 있을 때만 보낸다. "
-            "한 대화는 10번까지만 오갈 수 있다."),
+            "한 대화는 10번까지만 오갈 수 있다. 받는 세션이 '확인 후 받기'면 메시지가 맡겨지고(held) 사람이 전달 여부를 "
+            "정한다 — 이때 같은 메시지를 다시 보내지 말고 read_messages 로 상태를 본다. 받는 세션이 거부하면 보내지지 않는다."),
         "inputSchema": {"type": "object", "properties": {
             "to": {"type": "string", "description": "'세션' 또는 '호스트/세션' (예: 'dev', 'M5/api')"},
             "text": {"type": "string", "description": "보낼 내용(최대 4000자, 한 문단으로 전달된다)"},
@@ -477,7 +478,11 @@ def tool_send_message(args: dict) -> tuple[str, bool]:
         "cwd": os.getcwd(),
     }
     status, data = _api("POST", "/api/agent/message", body)
-    if status == 202:     # VT_AUTHZ_ENFORCE=msg — 관계 없는 세션 앞으로는 사람이 승인해야 한다(오류가 아니다)
+    if status == 202 and data.get("state") == "held":     # 받는 세션이 사람 확인 후 받는다 — 이미 맡겨졌다(오류가 아니다)
+        return (f"맡김 · id {data.get('id')} · 대화 {data.get('conv')} — 받는 세션이 사람 확인 후 받습니다. "
+                "같은 메시지를 다시 보내지 마세요. 전달됐는지는 read_messages 의 상태로 확인합니다"
+                "(held → queued·delivered, 또는 dropped·expired)."), False
+    if status == 202:     # 옛 서버 — 관계 없는 세션 앞으로는 사람이 승인해야 한다(오류가 아니다)
         return (f"{data.get('reason') or '사용자 승인 대기 중 — 승인되면 같은 호출을 다시 하세요'} "
                 f"(요청 {data.get('requestId')}) 사용자가 FarShell 화면에서 승인합니다."), False
     if status != 200 or not data.get("ok"):

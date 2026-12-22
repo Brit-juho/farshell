@@ -259,7 +259,8 @@ export function openPanel(opts) {
         return { el, body: ctx.byId(opts.bodyId), ctx };
       }
 
-      if (modal) el.addEventListener('click', (ev) => { if (ev.target === el) closePanel(opts.id); });
+      // `backdropClose: false` — 배경을 눌러도 닫지 않는다(승인 창처럼 실수로 닫히면 곤란한 모달). X·Esc는 그대로.
+      if (modal && opts.backdropClose !== false) el.addEventListener('click', (ev) => { if (ev.target === el) closePanel(opts.id); });
 
       const keyHandler = (ev) => {
         if (ev.key === 'Escape') {

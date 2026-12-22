@@ -63,6 +63,9 @@ export function askSentence(item) {
   const res = resourceText(item);
   const name = presetName(item.preset);
   if (item.kind === 'pair' && item.pair) return pairSentence(item);
+  if (item.kind === 'msg' && item.heldCount > 0) {
+    return t('「{who}」이(가) 「{res}」 세션에 메시지 {n}건을 보냈습니다 — 받는 세션이 확인 후 받도록 되어 있어 맡아 두었습니다', { who, res, n: item.heldCount });
+  }
   if (item.kind === 'msg') return t('「{who}」이(가) 「{res}」 세션의 에이전트에게 메시지를 보내려 합니다', { who, res });
   if (item.kind === 'peer') return t('「{who}」이(가) 호스트 「{res}」에 대한 권한 변경을 요청합니다 — 「{name}」', { who, res, name: name || t('권한 범위 {n}개', { n: (item.scopes || []).length }) });
   return name
@@ -107,13 +110,30 @@ export function choicesFor(item) {
       { choice: 'deny', label: t('거부'), available: true, why: '' },
     ];
   }
-  const onlyAllowDeny = item.kind === 'msg' || item.kind === 'peer';
+  if (item.kind === 'msg') {      // 맡아 둔 메시지: 전달(그 메시지만) · 이 상대는 이 세션 동안 바로 받기 · 버리기
+    return [
+      { choice: 'once', label: t('전달'), available: true, why: '' },
+      { choice: 'session', label: t('이 상대는 이 세션 동안 바로 받기'), available: true, why: '' },
+      { choice: 'deny', label: t('버리기'), available: true, why: '' },
+    ];
+  }
+  const onlyAllowDeny = item.kind === 'peer';
   return [
     { choice: 'once', label: t('한 번만'), available: !onlyAllowDeny,
       why: onlyAllowDeny ? t('이 종류의 요청은 허용·거부만 받습니다 — 한 번만은 고를 수 없습니다') : '' },
     { choice: 'session', label: t('이 세션 동안'), available: true, why: '' },
     { choice: 'deny', label: t('거부'), available: true, why: '' },
   ];
+}
+
+/** 메시지 요청을 결정한 뒤 띄울 한 줄. 서버 응답의 released(큐로 간 건수)·dropped(버린 건수)를 쓴다. */
+export function msgDecisionToast(item, choice, res) {
+  const who = requester(item);
+  const to = resourceText(item);
+  const released = (res && res.released) || 0;
+  if (choice === 'deny') return t('메시지 {n}건을 버렸습니다', { n: (res && res.dropped) || 0 });
+  if (choice === 'session') return t('연결됨: {who} → {to} · 이 세션 동안 바로 받습니다 (맡아 둔 {n}건 전달)', { who, to, n: released });
+  return t('메시지 {n}건을 전달했습니다', { n: released });
 }
 
 function errorTextOf(e) {
