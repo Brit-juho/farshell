@@ -180,6 +180,18 @@ export function createXtermInstance(id) {
     if (a11yLayer) {
       a11yLayer.style.pointerEvents = 'auto';
       let _tapStart = null; // {x,y} — 꾹 눌러 선택·드래그로 번진 탭은 전달하지 않는다
+      // 탭 하나는 아래 합성 클릭으로 이미 전달한다. 그런데 브라우저도 손가락을 뗀 뒤 같은 자리에 진짜
+      // mousedown/mouseup/click을 한 번 더 보내(여기 레이어가 대상) xterm에는 클릭이 연달아 두 번 들어간다.
+      // tmux(mouse on)는 이를 더블클릭으로 읽어 단어를 선택하고 OSC52로 복사한다 — 짧은 탭만 해도 복사되던
+      // 원인(2026-12-22 실측: 탭 1번에 합성 3개 + 진짜 3개). 합성을 보낸 직후의 진짜 마우스 이벤트만 버린다.
+      let _swallowUntil = 0;
+      for (const type of ['mousedown', 'mouseup', 'click']) {
+        a11yLayer.addEventListener(type, (e) => {
+          if (!e.isTrusted || performance.now() > _swallowUntil) return;
+          e.stopImmediatePropagation();
+          e.preventDefault();
+        }, true);
+      }
       a11yLayer.addEventListener('pointerdown', (e) => {
         if (wrapper.classList.contains('vt-term-select-mode')) return;
         _tapStart = { x: e.clientX, y: e.clientY };
@@ -205,6 +217,7 @@ export function createXtermInstance(id) {
         const target = document.elementFromPoint(e.clientX, e.clientY);
         a11yLayer.style.pointerEvents = 'auto';
         if (!target) return;
+        _swallowUntil = performance.now() + 700;
         // mousemove가 먼저다 — xterm은 링크(term/links.js의 파일 경로·URL)를
         // "마우스를 올렸을 때" 찾아 두고 mouseup에서 실행한다. 이걸 빼면 탭으로는
         // 링크가 절대 잡히지 않는다(2026-09-29, 폰에서 경로를 눌러도 안 열리던 원인).

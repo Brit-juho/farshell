@@ -5176,3 +5176,18 @@ def test_질문이_온_세션은_저장소_묶음에_남고_개입_필요에도_
                 pass
         _tmux_for(base, "kill-session", "-t", f"={ids[1]}") if len(ids) > 1 else None
         page.evaluate("() => { window.vtSettingsSet('rail.sort', ''); window.vtSettingsSet('rail.view', ''); }")
+
+
+def test_폰_탭_한_번은_xterm에_클릭을_한_번만_보낸다(phone_page):
+    """합성 클릭 + 브라우저의 진짜 클릭이 둘 다 가면 tmux가 더블클릭(단어 선택·복사)으로 읽는다."""
+    pg = phone_page
+    pg.evaluate("() => window.createTmuxSession?.()")
+    pg.wait_for_selector(".vt-pane .xterm", state="attached", timeout=20000)
+    pg.locator('#vt-mnav-bottom [data-mnav="terminal"]').click()
+    pg.wait_for_timeout(1500)
+    pg.evaluate("""() => { window.__ev = []; const x = document.querySelector('.vt-pane .xterm');
+      for (const t of ['mousedown', 'mouseup', 'click']) x.addEventListener(t, e => window.__ev.push(t), false); }""")
+    box = pg.locator(".vt-pane .xterm-screen").bounding_box()
+    pg.touchscreen.tap(box["x"] + 100, box["y"] + 60)
+    pg.wait_for_timeout(900)
+    assert pg.evaluate("() => window.__ev") == ["mousedown", "mouseup", "click"]
