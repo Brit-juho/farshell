@@ -22,6 +22,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Changed
 
+- Phone session tiles: tapping a finished, not-yet-seen session now marks it seen and opens it at once, like the desktop list (it used to take two taps — the first one only cleared the mark).
 - The agent access request window no longer closes when you click outside it, so a stray click cannot hide pending requests until the next one arrives. The X button, Esc and 「나중에」 (Later) still close it.
 - Repository marks: 41 icons (was 17) and 12 colors (was 6). The new colors (orange, lime, teal, indigo, pink) mix two of the theme's terminal colors so they follow every skin; gray uses the secondary text color. Saved marks are unchanged.
 - The time on a session row now counts the whole turn: while working it runs from the moment you sent the prompt (it no longer restarts at every tool), and when done it shows how long the turn took, from prompt to finish, and stays put. Waiting rows still show how long they have waited. The hover card on the collapsed rail adds how long ago the turn finished ("took 12 min · done 3 min ago"). The server records the turn end as `turn_end_at` next to the existing `prompt_at`.

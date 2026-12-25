@@ -50,7 +50,7 @@ test('타일 — 이름·경과, 둘째 줄은 대기 유형 + 요약, 답 버�
   assert.deepStrictEqual(calls, ['seen', 'open']);
 });
 
-test('타일 — 할 말이 없으면 변경량, 「유휴」는 쓰지 않는다, 완료·확인 안 함은 누르면 확인만', async () => {
+test('타일 — 할 말이 없으면 변경량, 「유휴」는 쓰지 않는다, 완료·확인 안 함도 한 번 누르면 확인하고 연다', async () => {
   const m = await mod();
   const calls = [];
   const root = mount(m, { row: row({ name: 'a', changed: { files: 1, add: 3, del: 1 } }), worktree: null, parent: null }, calls);
@@ -60,7 +60,7 @@ test('타일 — 할 말이 없으면 변경량, 「유휴」는 쓰지 않는�
   const done = mount(m, { row: row({ name: 'd', status: 'done', unseen: true }), worktree: null, parent: null }, calls2);
   assert.ok(done.querySelector('.vt-tile-unseen'));
   done.querySelector('.vt-tile').click();
-  assert.deepStrictEqual(calls2, ['seen'], '확인만 하고 이동하지 않는다');
+  assert.deepStrictEqual(calls2, ['seen', 'open'], '확인하고 바로 연다');
 });
 
 test('타일 — 위임 하위는 「↳ 부모 · 보고 도착」', async () => {

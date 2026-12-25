@@ -164,7 +164,7 @@ export function tilesOf(group: RepoGroup<SessionRow>): TileEntry[] {
   return out;
 }
 
-/** 세션 타일(시안 T1). 누르면 열고(완료·확인 안 함이면 확인만), 꾹 누르면 행 메뉴 시트. */
+/** 세션 타일(시안 T1). 누르면 확인하고 바로 열고, 꾹 누르면 행 메뉴 시트. */
 export function FleetTile(props: {
   entry: TileEntry; onOpen: () => void; onLongPress: () => void; onSeen: () => void;
 }) {
@@ -183,10 +183,10 @@ export function FleetTile(props: {
     // 꾹 눌러 메뉴가 막 떴으면 뒤이어 오는 click은 삼킨다(메뉴를 띄운 손가락을 떼는 순간 열리지 않게).
     if (longPress.fired()) return;
     if (!row().open) { props.onOpen(); return; }
-    // 「완료 · 확인 안 함」 타일은 누르면 확인만 한다(이동하지 않는다) — 나머지는 터미널로 이동.
-    const ackOnly = row().status === 'done' && row().unseen;
+    // 한 번 누르면 확인하고 바로 연다 — 「완료 · 확인 안 함」도 같다(데스크톱 레일과 같은 동작).
+    // 예전엔 그 타일의 첫 탭이 확인만 해서 두 번 눌러야 열렸다(2026-12 사용자 요청으로 바꿈).
     props.onSeen();
-    if (!ackOnly) props.onOpen();
+    props.onOpen();
   };
   return (
     <div
