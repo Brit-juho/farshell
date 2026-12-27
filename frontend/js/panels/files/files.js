@@ -281,6 +281,7 @@ async function refreshFiles(inst) {
       : '';
   }
 
+  if (items.some((x) => x.shares?.length)) await refreshPublicBase();
   inst._items = items;
   inst._quota = quota;
   // 목록이 새로 왔으니, 그 사이 사라진 파일(다른 기기가 지웠거나 TTL 정리로
@@ -928,6 +929,7 @@ async function issueShareOnce(item, wrap) {
   // 한 동작이 토스트를 둘 연달아 띄우지 않는다 — 발급과 복사는 한 번의 조작이라
   // 결과도 한 줄이어야 한다. 복사까지 됐는지가 유일하게 다른 정보다.
   let copied = false;
+  await refreshPublicBase();
   try { await navigator.clipboard.writeText(absoluteShareUrl(res.url)); copied = true; } catch (_) {}
   showToast(copied ? t('링크 발급됨 — 클립보드에 복사했습니다') : t('링크 발급됨'), 'success');
   await renderShareList(item, wrap);
@@ -962,7 +964,24 @@ export async function shareFsPath(path) {
 /** 상대 경로(`/s/<token>`)를 지금 보고 있는 출처 기준 절대 URL로. 공유 링크는
  * 다른 사람에게 보내는 값이라 반드시 절대 URL이어야 한다. */
 export function absoluteShareUrl(url) {
-  try { return new URL(url, window.location.origin).toString(); } catch (_) { return url; }
+  try {
+    const base = _isLoopback() && _publicBase ? _publicBase : window.location.origin;
+    return new URL(url, base).toString();
+  } catch (_) { return url; }
+}
+
+// localhost에서 만든 링크는 다른 기기에서 열리지 않는다 — 그때만 공개 주소로 바꾼다.
+// 복사 버튼이 클릭 안에서 바로 쓰도록(사파리) 목록을 그릴 때 미리 받아 둔다.
+let _publicBase = '';
+function _isLoopback() {
+  return ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
+}
+export async function refreshPublicBase() {
+  if (!_isLoopback()) return;
+  try {
+    const d = await vtFetch('/api/tunnel/list');
+    _publicBase = d?.main?.url || '';
+  } catch (_) { _publicBase = ''; }
 }
 
 async function elevate() {
@@ -988,6 +1007,7 @@ async function renderShareList(item, wrap) {
   try {
     items = (await vtFetch('/api/files?filter=all'))?.items || [];
   } catch (_) { return; }
+  await refreshPublicBase();
   const fresh = items.find((x) => x.id === item.id);
   const shares = (fresh?.shares || []).filter((s) => typeof s === 'object');
   host.innerHTML = '';

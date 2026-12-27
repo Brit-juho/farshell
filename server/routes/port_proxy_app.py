@@ -42,6 +42,7 @@ import json
 import logging
 import time
 from contextlib import asynccontextmanager
+from urllib.parse import quote
 
 import httpx
 from starlette.applications import Starlette
@@ -53,6 +54,7 @@ import auth
 import i18n
 from i18n import tr
 import port_share_store as store
+import tunnel
 from auth.lockout import _KeyedLockout
 from ttl_cache import TTLCache
 
@@ -75,6 +77,9 @@ _pin_slots = asyncio.Semaphore(_PIN_VERIFY_SLOTS)
 # 이벤트 루프에 있으므로 터미널 WS까지 멈춘다(preview.py:91-93의 교훈). 짧게 캐시하고,
 # 모드·PIN을 바꾸는 쪽이 invalidate_share()로 즉시 무효화한다.
 _shares = TTLCache(ttl=2.0)
+
+# 방금 티켓으로 통과한 브라우저가 쿠키 없이 다시 오면(쿠키 차단) 로그인 확인으로 또 보내지 않는다 — 무한 왕복 방지.
+_recent_logins = TTLCache(ttl=10.0)
 
 COOKIE_BASE = "fsh_pshare"
 
@@ -316,13 +321,7 @@ button{{width:100%;margin-top:12px;padding:12px;border-radius:8px;border:none;
 
 
 def _session_only_page(label: str) -> HTMLResponse:
-    """session 모드에 쿠키 없이 온 방문자용 안내.
-
-    **메인 FarShell 주소를 싣지 않는다.** 예전엔 여기서 메인 주소의 `/p/authorize`로
-    리다이렉트해서, 앱 링크만 받은 사람도 터미널 로그인 주소를 알게 됐다. 이제
-    처음 여는 경로는 FarShell 쪽(포트 패널·`fsh tunnel expose` 출력)에서 시작한다 —
-    한 번 통과한 기기는 쿠키가 있어 이 화면을 보지 않는다.
-    """
+    """로그인 확인으로 보낼 수 없을 때(`_login_redirect`가 None)의 안내. 메인 주소를 싣지 않는다."""
     lang = i18n.current()
     title = _esc(tr("FarShell — 로그인한 기기 전용"))
     heading = _esc(tr("로그인한 기기에서만 열 수 있습니다"))
@@ -342,6 +341,49 @@ p{{font-size:13px;color:#a9a7a2;margin:0;line-height:1.6}}
 <p style="margin-top:10px">{body}</p>
 </div></body></html>"""
     return _page(html, 403)
+
+
+# --- 로그인 확인으로 보내기 -----------------------------------------------------
+
+
+def _visitor_key(request, port: int) -> str:
+    return f"{port}|{_client_key(request)}|{request.headers.get('user-agent', '')}"
+
+
+def _main_url() -> str:
+    """공개 중인 메인 FarShell 주소. 없거나 읽지 못하면 빈 문자열."""
+    try:
+        status = tunnel.get_tunnel_status()
+    except Exception as e:  # noqa: BLE001 — 주소를 못 읽으면 안내 화면으로 떨어진다
+        logger.warning(f"[port-proxy] 메인 주소 확인 실패: {type(e).__name__}")
+        return ""
+    return (status.get("url") or "").rstrip("/") if status.get("running") else ""
+
+
+async def _login_redirect(request, share: dict, nxt: str) -> Response | None:
+    """사람이 새 탭으로 연 요청이면 메인 주소의 `/p/authorize`로. 아니면 None.
+
+    로그인은 **메인 주소에서만** 한다 — 이 주소에 비밀번호 칸을 두면 노출한 앱의 JS가
+    가로챌 수 있다. API 요청·iframe은 보내지 않는다.
+    """
+    if request.method != "GET":
+        return None
+    dest = request.headers.get("sec-fetch-dest", "")
+    if dest:
+        if dest != "document":
+            return None
+    elif "text/html" not in request.headers.get("accept", ""):
+        return None
+    if _recent_logins.get(_visitor_key(request, share["port"])):
+        return None
+    main = await asyncio.to_thread(_main_url)
+    if not main:
+        return None
+    return RedirectResponse(
+        f"{main}/p/authorize?share={quote(share['shareId'], safe='')}&next={quote(safe_next(nxt), safe='')}",
+        status_code=302,
+        headers=dict(_PAGE_HEADERS),
+    )
 
 
 # --- 게이트 --------------------------------------------------------------------
@@ -367,9 +409,8 @@ async def _gate(request, share: dict) -> Response | None:
     if mode == "pin":
         return _pin_page(share.get("label", ""), next_path=nxt)
 
-    # session — 쿠키가 없으면 안내만 한다. 로그인 확인은 FarShell 쪽에서 시작하는
-    # `/p/authorize`가 맡는다(_session_only_page docstring).
-    return _session_only_page(share.get("label", ""))
+    # session — 로그인 확인은 메인 주소의 `/p/authorize`가 맡는다.
+    return await _login_redirect(request, share, nxt) or _session_only_page(share.get("label", ""))
 
 
 # --- 라우트 1: 티켓 콜백 (§3 6단계) ------------------------------------------------
@@ -399,6 +440,7 @@ def _cb_handler(port: int):
 
         resp = RedirectResponse(safe_next(request.query_params.get("next")), status_code=303)
         _set_cookie(resp, share, auth.is_https(request), rec.get("device") or "-")
+        _recent_logins.set(_visitor_key(request, port), True)
         await asyncio.to_thread(store.note_view, port)
         return resp
 

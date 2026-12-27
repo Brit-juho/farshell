@@ -2243,6 +2243,7 @@ window.__VT_I18N = {
   "새 접속 코드: {pin} — 다시 표시되지 않습니다": "New access code: {pin} (shown only once)",
   "새 접속 코드: {pin} — 다시 표시되지 않습니다. 터널·URL은 그대로입니다.": "New access code: {pin} (shown only once). The tunnel and URL are unchanged.",
   "새 탭에서 열기": "Open in new tab",
+  "내 기기만 노출은 새 탭에서만 열 수 있습니다": "\"My devices only\" apps open only in a new tab",
   "새 터미널 창에 '{name}' attach 시도": "Trying to attach '{name}' in a new terminal window",
   "새 터미널 창에 tmux 'dev' + claude --resume 열림": "Opened tmux 'dev' + claude --resume in a new terminal window",
   "새 터미널 창에 tmux 세션 '{target}' attach": "Attached tmux session '{target}' in a new terminal window",

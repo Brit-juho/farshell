@@ -126,8 +126,7 @@ def test_public_mode_passes_through(env):
 
 
 def test_session_mode_without_cookie_shows_notice_without_main_url(env):
-    """2026-10: 쿠키 없는 방문자에게 메인 FarShell 주소를 알려 주지 않는다 — 예전엔
-    `/p/authorize`로 리다이렉트해서 앱 링크만 받은 사람도 터미널 주소를 알게 됐다."""
+    """새 탭 이동이 아닌 요청(Sec-Fetch·Accept 없음)에는 메인 FarShell 주소를 싣지 않는다."""
     share, _ = env.store.create_share(env.port, "앱", "session", HOUR)
     with env.client() as c:
         r = c.get("/deep/path", follow_redirects=False)
@@ -173,11 +172,54 @@ def test_unknown_mode_is_rejected_not_defaulted_to_public(env):
     assert r.json()["error"] == "bad_mode"
 
 
-def test_session_mode_notice_does_not_depend_on_main_tunnel(env):
-    """안내 화면은 메인 주소를 쓰지 않으므로 메인 터널이 없어도 닫힌 채로 같은 화면이다."""
+MAIN = "https://main.example.com"
+NAVIGATE = {"sec-fetch-dest": "document", "accept": "text/html"}
+
+
+def test_session_mode_without_main_tunnel_shows_notice(env, monkeypatch):
+    monkeypatch.setattr(env.app_mod.tunnel, "get_tunnel_status", lambda: {"running": False, "url": None})
     env.store.create_share(env.port, "앱", "session", HOUR)
     with env.client() as c:
-        r = c.get("/")
+        r = c.get("/", headers=NAVIGATE, follow_redirects=False)
+    assert r.status_code == 403
+
+
+def test_session_mode_navigation_goes_to_main_login_check(env, monkeypatch):
+    monkeypatch.setattr(env.app_mod.tunnel, "get_tunnel_status", lambda: {"running": True, "url": MAIN + "/"})
+    share, _ = env.store.create_share(env.port, "앱", "session", HOUR)
+    with env.client() as c:
+        r = c.get("/deep/path?a=1&b=2", headers=NAVIGATE, follow_redirects=False)
+    assert r.status_code == 302
+    assert r.headers["location"] == (
+        f"{MAIN}/p/authorize?share={share['shareId']}&next=%2Fdeep%2Fpath%3Fa%3D1%26b%3D2")
+    assert r.headers["referrer-policy"] == "no-referrer"
+
+
+@pytest.mark.parametrize("method,headers", [
+    ("GET", {"sec-fetch-dest": "iframe", "accept": "text/html"}),
+    ("GET", {"sec-fetch-dest": "empty"}),
+    ("GET", {"accept": "application/json"}),
+    ("POST", NAVIGATE),
+])
+def test_session_mode_non_navigation_is_not_redirected(env, monkeypatch, method, headers):
+    monkeypatch.setattr(env.app_mod.tunnel, "get_tunnel_status", lambda: {"running": True, "url": MAIN})
+    env.store.create_share(env.port, "앱", "session", HOUR)
+    with env.client() as c:
+        r = c.request(method, "/", headers=headers, follow_redirects=False)
+    assert r.status_code == 403
+    assert "location" not in r.headers
+
+
+def test_blocked_cookie_does_not_loop_after_login(env, monkeypatch):
+    monkeypatch.setattr(env.app_mod.tunnel, "get_tunnel_status", lambda: {"running": True, "url": MAIN})
+    env.app_mod._recent_logins.clear()
+    share, _ = env.store.create_share(env.port, "앱", "session", HOUR)
+    import auth
+    monkeypatch.setattr(auth, "consume_ticket", lambda t, p: {"share": share["shareId"], "device": "-"})
+    with env.client() as c:
+        c.get("/__fsh/cb?t=x&next=%2F", headers=NAVIGATE, follow_redirects=False)
+        c.cookies.clear()  # 브라우저가 쿠키를 버린 상황
+        r = c.get("/", headers=NAVIGATE, follow_redirects=False)
     assert r.status_code == 403
 
 

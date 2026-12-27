@@ -245,7 +245,7 @@ function showPorts(opts = {}) {
         // 시안 P06 — 머문 행의 아이콘 동작: 미리보기(공개 중일 때) 또는 공개 · 종료. 이름은 aria-label·툴팁이 맡는다.
         if (p.tunnel_url) {
           actions.appendChild(_tunnelBtn(t('미리보기'), 'external-link',
-            async () => showPortPreview(p.port, await _openUrlFor(p.tunnel_url, p.share))));
+            async () => showPortPreview(p.port, await _openUrlFor(p.tunnel_url, p.share), p.share)));
         } else {
           actions.appendChild(_tunnelBtn(t('공개'), 'globe', () => exposePort(ctx, p.port)));
           actions.lastChild.dataset.tipSub = t('이 포트를 Cloudflare 터널로 인터넷에 공개합니다');
@@ -762,7 +762,16 @@ async function _unexposeTunnel(ctx, port) {
     // 대상 서버가 프레임을 거부하는 건 우리가 감지도 우회도 할 수 없는 영역이라
     // (그런 실패는 iframe 안에서 브라우저가 자체적으로 보여줄 뿐 JS 이벤트로 알 수 없다),
     // "새 탭에서 열기"를 항상 같이 둬 안전망으로 삼는다.
-    function showPortPreview(port, url) {
+    // 내 기기만(session) 노출은 앱 안 미리보기가 안 된다 — 다른 사이트의 iframe에는 통과 쿠키가 실리지 않는다.
+    function previewBody(port, url, share) {
+      if (share && share.mode === 'session') {
+        return `<div class="vt-empty" role="status"><div class="vt-empty-title">${vtEsc(t('내 기기만 노출은 새 탭에서만 열 수 있습니다'))}</div>`
+          + `<a class="vt-btn sm" href="${vtEsc(url)}" target="_blank" rel="noopener noreferrer">${vtEsc(t('새 탭에서 열기'))}</a></div>`;
+      }
+      return `<iframe src="${vtEsc(url)}" title="${vtEsc(t('포트 {port} 미리보기', { port }))}" sandbox="allow-scripts allow-forms allow-same-origin allow-popups"></iframe>`;
+    }
+
+    function showPortPreview(port, url, share) {
       const panel = openPanel({
         id: 'vt-pt-preview',
         ariaLabel: t('포트 {port} 미리보기', { port }),
@@ -772,7 +781,7 @@ async function _unexposeTunnel(ctx, port) {
           <a class="vt-btn sm vt-vw-diff" href="${vtEsc(url)}" target="_blank" rel="noopener noreferrer">${vtEsc(t('새 탭에서 열기'))}</a>
         `,
         bodyId: 'vt-pt-preview-body',
-        bodyHTML: `<iframe src="${vtEsc(url)}" title="${vtEsc(t('포트 {port} 미리보기', { port }))}" sandbox="allow-scripts allow-forms allow-same-origin allow-popups"></iframe>`,
+        bodyHTML: previewBody(port, url, share),
       });
       if (!panel) return;
     }
