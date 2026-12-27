@@ -45,7 +45,7 @@ fsh tunnel auto 3000 <on|off>        # turn auto re-expose on or off (credential
 | `public` | Anyone with the URL (no auth) |
 
 `expose` asks for confirmation because it opens something to the public internet. Remote-control ports such as Chrome remote debugging (9222) open only with `--force`. In the web Ports panel, when the server reports a dangerous port a confirmation window explains why, and the Expose button turns on only after you **type the port number exactly** (focus starts on Cancel; Esc cancels).
-For a `session` share, opening the public address directly shows only an instruction screen. Start from the "First visit" link in the `expose` output (or the FarShell Ports panel). An exposure whose time has run out is taken down, tunnel included, within a minute.
+Opening a `session` share's public address in a tab goes through the FarShell sign-in check (the app opens straight away if you are signed in), so anyone holding the address learns the terminal's sign-in address. It opens in a new tab rather than in the in-app preview. An exposure whose time has run out is taken down, tunnel included, within a minute.
 
 ### Auto re-expose
 

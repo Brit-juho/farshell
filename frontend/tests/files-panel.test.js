@@ -149,3 +149,11 @@ test('wireFileDrop — 드롭 한 번에 업로드는 한 번, 경로는 안 꽂
   assert.strictEqual(uploads.length, 1);
   assert.strictEqual(other.defaultPrevented, false);
 });
+
+test('absoluteShareUrl — localhost에서는 공개 주소로 만든다', async () => {
+  const { mod, win } = await loadWithFetch();
+  assert.strictEqual(win.location.hostname, 'localhost');
+  win.fetch = () => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ main: { url: 'https://pub.example.com' } }) });
+  await mod.refreshPublicBase();
+  assert.strictEqual(mod.absoluteShareUrl('/s/tok'), 'https://pub.example.com/s/tok');
+});
