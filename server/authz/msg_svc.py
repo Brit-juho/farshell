@@ -297,6 +297,7 @@ def queue_authz(ticket: Optional[Ticket]) -> Optional[dict]:
 
 def recheck_queued(src: dict, item_id: str = "") -> Optional[str]:
     """큐에 쌓인 에이전트 메시지를 **입력 직전에** 다시 판정한다. 통과면 None, 막히면 `grant_revoked`(관계·grant·허용 스위치가 사라짐).
+    로컬 보낸 쪽은 관계·grant 가 사라지면 받는 쪽 정책을 다시 본다 — 그 정책이 hold/refuse 면 `inbound_hold`/`inbound_refuse`.
     단서(`source.authz`)가 없는 항목(플래그가 꺼진 동안 쌓인 것)은 건드리지 않는다. 거부는 감사한다(내용 없음)."""
     a = src.get("authz")
     if not isinstance(a, dict):

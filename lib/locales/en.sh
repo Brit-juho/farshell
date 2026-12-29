@@ -60,7 +60,8 @@ _t_en_lookup() {
     'Cloudflare에 연결됨 ({n})') _T_OUT='connected to Cloudflare ({n})' ;;
     'Cloudflare와 끊김') _T_OUT='disconnected from Cloudflare' ;;
     'Cloudflare와 끊김 ({m}분째)') _T_OUT='disconnected from Cloudflare (for {m} min)' ;;
-    'Codex hooks.json 의 FarShell 중복 훅 제거') _T_OUT='Removing duplicate FarShell hooks from Codex hooks.json' ;;
+    'Codex config.toml 에 FarShell 관리 블록 밖의 FarShell 훅 {n}개가 더 있습니다 — 같은 Codex 이벤트가 두 번 들어옵니다.') _T_OUT='Codex config.toml has {n} more FarShell hook(s) outside the FarShell-managed block — the same Codex event arrives twice.' ;;
+    'Codex 의 FarShell 중복 훅 제거 (hooks.json · config.toml 관리 블록 밖)') _T_OUT='Removing duplicate FarShell hooks from Codex (hooks.json · config.toml outside the managed block)' ;;
     'Codex 훅') _T_OUT='Codex hooks' ;;
     'DNS 라우팅 실패 — 도메인이 Cloudflare DNS인지 확인') _T_OUT='DNS routing failed — check that the domain is on Cloudflare DNS' ;;
     'DNS 라우팅: {name} → {host}') _T_OUT='Routing DNS: {name} → {host}' ;;
@@ -265,6 +266,7 @@ _t_en_lookup() {
     '공개키를 ~/.ssh/authorized_keys에 추가했습니다') _T_OUT='Added the public key to ~/.ssh/authorized_keys' ;;
     '공개하지 않으려면: fsh start --network tailscale   (또는 lan / localhost)') _T_OUT='To keep it private: fsh start --network tailscale   (or lan / localhost)' ;;
     '공용 토큰') _T_OUT='Shared token' ;;
+    '관리 블록 밖 FarShell 훅 {n}개 — 이벤트가 두 번 들어옴. '\''fsh hooks dedupe'\''') _T_OUT='{n} FarShell hook(s) outside the managed block — events arrive twice. Run '\''fsh hooks dedupe'\''' ;;
     '교체 실패 (원본 유지)') _T_OUT='Replace failed (original kept)' ;;
     '구 iTerm2 프로필 제거 (Guid 변경으로 인한 중복 방지) → {path}') _T_OUT='Removed the old iTerm2 profile (avoids duplicates after the Guid change) → {path}' ;;
     '구 프로필 제거 → {path} (Guid가 바뀌어 중복 방지)') _T_OUT='remove old profile → {path} (Guid changed; avoids duplicates)' ;;

@@ -246,6 +246,10 @@ def blocked_text(reason: str) -> str:
         return tr("보내는 쪽의 권한이 회수되어 입력하지 않았습니다")
     if reason == "delegation_closed":
         return tr("위임이 닫혀 입력하지 않았습니다")
+    if reason == "inbound_hold":
+        return tr("받는 세션이 확인 후 받도록 되어 있어 입력하지 않았습니다")
+    if reason == "inbound_refuse":
+        return tr("받는 세션이 다른 세션의 메시지를 받지 않도록 되어 있어 입력하지 않았습니다")
     if reason == "relationship_gone":
         return tr("위임 관계가 사라져 입력하지 않았습니다")
     if reason == "authz_unavailable":
