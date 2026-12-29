@@ -200,7 +200,7 @@ Code: `server/agent_status.py` (module note "session owner", «세션 소유자�
 - **One owner per tmux session.** A tmux session's state is the state of the one agent session (hook `session_id`) that owns it — not the most urgent of every entry carrying that name. Without a single owner, `/clear`/`--resume`/restart would leave the previous session's entry behind for 30-60 minutes, and because `done` outranks `working` a working session would show as done. The owner is set by SessionStart (`startup`/`resume`/`clear`), or by the first event when there is no owner. The previous owner is **retired**: its entry is deleted and its late hooks are ignored for an hour (`resume` brings a retired conversation back).
 - **Non-owner events are ignored** (`/api/agent/event` returns `state: null`, `resolved_by: "ignored"`; no queue drain, delegation event or completion voice). This covers child processes that inherit the pane's `TMUX_PANE` (`claude -p` from a Bash tool or an MCP server). A `startup` from another session while the owner is `working`/`waiting` does not take over when the owner's process identity is unknown (`verified` is none); a hook whose process is confirmed takes over at once — an interactive replacement comes as `clear`/`resume`, or as `startup` after SessionEnd released the pane.
 - **SessionEnd releases.** It deletes the entry instead of marking it `done`, so `/clear` does not produce a 30-minute Done (완료) badge plus a queue drain. Clients receive an `agent_event` whose state has `released: true` and drop that entry.
-- **A retired Codex conversation comes back on new work** (`agent_status._revive_codex`). Codex sends SessionEnd and then keeps using the same `session_id` (seen on 0.180.0 when the rollout file is split), and no Codex SessionStart hook is registered, so the Claude rule would drop it for an hour. A `prompt`, `pre`, permission request or `subagent_start` whose hook time (`ts`) is **later** than the retirement restores the kept entry (sub-agents, turn number) as `idle` and is then applied. `post`, `stop` and `subagent_stop` do not revive (they may be the tail of the work before the end), nor do events without `ts` (old hooks). It never takes a pane another conversation owns. After a plain end the pane it was bound to is offered to the resolver (`agent_status.bound_session` → `resolved_by: "bound"`) when the cwd is ambiguous and that pane still runs `codex`; a conversation that was replaced or whose tmux session closed gets no such hint.
+- **A retired Codex conversation comes back on new work** (`agent_status._revive_codex`). Codex sends SessionEnd and then keeps using the same `session_id` (measured on 0.180.0: Esc Esc → rewind to an earlier prompt ends the session, splits the rollout file and continues with the same id), and no Codex SessionStart hook is registered, so the Claude rule would drop it for an hour. A `prompt`, `pre`, permission request or `subagent_start` whose hook time (`ts`) is **later** than the retirement restores the kept entry (sub-agents, turn number) as `idle` and is then applied. `post`, `stop` and `subagent_stop` do not revive (they may be the tail of the work before the end), nor do events without `ts` (old hooks). It never takes a pane another conversation owns. After a plain end the pane it was bound to is offered to the resolver (`agent_status.bound_session` → `resolved_by: "bound"`) when the cwd is ambiguous and that pane still runs `codex`; a conversation that was replaced or whose tmux session closed gets no such hint.
 - **Expiry checks the screen first** (`agent_status.sweep`, `set_screen_probe` ← `deps._screen_probe`, `agent_prompt_detect.screen_state`). The TTLs assume a hook was lost (`waiting` 2 min → `working`, `working` 15 min → `idle`, `idle` +30 min → deleted), which would turn a question a person simply has not answered yet into `idle`. Right before expiring, the server reads that session's visible tmux screen (last 14 lines only, so a quoted prompt phrase higher up cannot fool it; `tmux capture-pane`, 1 s timeout): a `waiting` whose screen still shows the prompt stays `waiting`; a `working` whose screen still shows `esc to interrupt` stays `working`; a `working` whose screen shows a prompt becomes `waiting` (self-heal for a lost PreToolUse). If the screen cannot be read the plain TTL behavior applies, and a `waiting` is capped at 24 h. The agents loop also runs `recover_from_screens` (hook CLIs only, per session at most every 30 s): a session the server has no entry for (the state is memory-only, so a restart empties it) whose screen shows a prompt is revived as a screen-made `waiting` placeholder (`pane:<name>`) that the next real hook takes over. The Claude `choice` literals in `detect/claude.toml` include `Enter to select · ↑/↓ to navigate` (the footer of the live `AskUserQuestion` screen on Claude Code 2.1.318) and `Enter to select · Tab/Arrow keys to navigate`.
 - **Completion turns.** Each entry into `done` raises the entry's `turn`; `seen_turn` is the highest turn a person looked at (`POST /api/agent/seen`, `agent_status.mark_seen`). "Unseen" is `turn > seen_turn`, the same on every device. `prompt_at` records when the session last started a turn (any prompt), used for a delegation's `reportUnread`.
 - **Acknowledging a `done`** (clicking the session) sets it to `idle` locally and calls `POST /api/agent/ack` with that `turn` (`agent_status.ack_session`, browser session only; a newer completion is not cleared). The server keeps `done` for 30 minutes otherwise, and the next snapshot would turn the local `idle` back into `done` + an unseen mark.
@@ -228,20 +228,28 @@ Codex posts prompt, permission, tool, stop, and session lifecycle events while a
 
 **Turn checkpoints ride on these events and change nothing about them.** `agent_event` hands `session_start`, `prompt`, `pre` and `stop` to `checkpoint_jobs.on_agent_event` *without waiting* after `on_event` has answered (the hook response, its content and its time are unchanged; no new hook is registered, `PermissionRequest` stays unused, and the server still never writes agent settings). Only events `on_event` accepted count: a child's or retired session's event (`state` None), a sub-agent (`agent_id`) and a release are ignored. Git work runs in the `ckpt` pool for repositories switched on in `checkpoint_store` only. Details: `docs/ref/worktree.md` «Agent turn checkpoints».
 
-**Codex session attribution:** its shared app-server can run hooks with
-the `TMUX_PANE` it inherited from an earlier TUI, which would attach a Codex
-entry to the wrong tmux session. Codex hook
-events therefore ignore `pane` and use cwd only when it identifies exactly one tmux
-session. Later events with the same Codex `session_id` keep that binding even when
-they omit cwd. If several sessions share cwd, the event stays unattributed rather
-than appearing on the wrong session; an unattributed stop also cannot trigger
-automatic queue delivery. Claude hooks and direct `fsh pane report` still
-use the verified pane first.
-A Codex hook whose process is verified to run inside the pane (see
-«Session owner and waiting release» — the TUI's own process tree, e.g. `codex --no-daemon`)
-uses that pane like a Claude hook. Unverified Codex hooks still use cwd, but among the panes
-in that cwd only the ones running `codex` are candidates, so one Codex session in a repository
-with several shells is attributed.
+**Codex session attribution** (`server/codex_threads.py`): Codex runs hooks in a shared app-server daemon, so they carry
+the `TMUX_PANE` of whichever TUI first started it (openai/codex#48500). That pane is ignored unless the hook process is
+verified to run inside it (`codex --no-daemon`; see «Session owner and waiting release»). Otherwise the first rule that
+leaves exactly one pane running `codex` wins (`resolved_by`):
+
+1. `thread-title`: the pane title shows this conversation's name. Codex writes `<name> | <project>` to the terminal title and
+   `{id, thread_name}` lines to `<CODEX_HOME>/session_index.jsonl` (read-only, `fsguard.codex_index_path`: the default Codex
+   home or a managed profile only). The name must equal a whole ` | ` segment; a long name is cut to 45 characters + `...`
+   and matches with at least 40. A name shared by several conversations, or equal to the folder name, is no evidence.
+2. `bound`: the pane it was already bound to, unless that title shows another conversation.
+3. `thread-argv`: the pane's process is `codex resume <this id>`.
+4. `cwd`: the only Codex pane in that folder.
+5. `elimination`: the only pane left in that folder after dropping those whose title shows another conversation. It is a
+   guess: shown on screen, but it never drains the queue, reports a delegation or speaks (`_weak_bind`).
+
+Otherwise the event stays unattributed (`ambiguous`), which is better than typing a queue item into the wrong agent.
+Only `thread-title` (or a verified pane) takes a pane from another conversation; this is how `/new` and `/resume` are followed,
+since the old conversation's SessionEnd comes only after 30 idle minutes. Measured on 0.180.0: `/new` drops the old name from
+the title within 0.6 s, and a new conversation gets its name about 3-5 s after the first prompt. A prompt that could not be
+placed is therefore re-resolved 2, 5 and 15 s later (`_codex_recheck`, event `bind`); this corrects state only and never
+replays the queue, delegations or speech. Both formats are undocumented Codex internals: if they change, rules 2-5 remain.
+Attribution is logged only when it changes, never with the conversation name.
 
 Register both with `fsh hooks install` (idempotent, preserves other hooks, and backs
 up the changed config files). `fsh hooks status` and `fsh doctor` report the Claude Code and Codex event sets separately.

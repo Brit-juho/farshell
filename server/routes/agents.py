@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 import agent_detector
 import agent_status
 import auth
+import codex_threads
 import hook_identity
 import pane_resolve
 import report_seen
@@ -472,6 +473,84 @@ async def get_agent(tmux_name: str):
 
 PANE_RESOLVE_TIMEOUT = 5.0
 
+# ── Codex 대화의 칸 찾기 (codex_threads) ─────────────────────────────────────
+# 이름은 첫 지시 약 3초 뒤에 생긴다. 그때까지 못 정한 대화를 이 시점(초)에 다시 본다 — 도구를 쓰지 않는
+# 턴은 다음 훅이 Stop뿐이라, 기다리기만 하면 작업 중 표시가 나오지 않는다.
+CODEX_RECHECK_AT = (2.0, 5.0, 15.0)
+_codex_pending: dict[str, dict] = {}
+_attribution_log: dict[str, tuple] = {}
+
+
+def _codex_clues(payload: dict, agent_name) -> dict:
+    if agent_name != "codex":
+        return {}
+    sid = payload.get("session_id")
+    return {"sid": sid, "transcript": payload.get("transcript_path"),
+            "bound": agent_status.bound_session(sid), "bound_weak": agent_status.bound_weak(sid)}
+
+
+def _log_attribution(event, sid, pane, session, how, verdict) -> None:
+    """어느 칸으로 봤는지는 판정이 바뀔 때만 남긴다(도구 호출마다 남겨 하루 수만 줄이었다)."""
+    now = (pane, session, how, verdict)
+    key = str(sid)
+    if _attribution_log.get(key) == now:
+        return
+    if len(_attribution_log) > 512:
+        _attribution_log.clear()
+    _attribution_log[key] = now
+    (logger.info if verdict in (hook_identity.CHILD, hook_identity.FOREIGN) else logger.debug)(
+        "훅 %s sid=%s pane=%s → %s(%s), 프로세스 판정 %s", event, key[:8], pane, session, how, verdict)
+
+
+def _codex_recheck(event: str, payload: dict, state: Optional[dict], how: str, ts: Optional[int]) -> None:
+    """칸을 못 정했거나(모호) 옛 대화가 가진 칸이라 무시된 Codex 대화를 잠시 뒤 다시 판정하게 한다."""
+    sid = payload.get("session_id")
+    if not isinstance(sid, str) or not sid:
+        return
+    if event == "session_end" or (state or {}).get("tmux_session"):
+        waiting = _codex_pending.pop(sid, None)
+        if waiting:
+            waiting["task"].cancel()
+        return
+    if payload.get("agent_id") or event in agent_status.subagents.LIFECYCLE or event not in agent_status._HOOK_EVENTS:
+        return
+    waiting = _codex_pending.get(sid)
+    if waiting:
+        waiting["last"] = (event, payload, ts)
+    elif event in ("prompt", "user_prompt_submit") and len(_codex_pending) < 64:
+        _codex_pending[sid] = {"last": (event, payload, ts), "task": asyncio.create_task(_codex_recheck_loop(sid))}
+
+
+async def _codex_recheck_loop(sid: str) -> None:
+    me = asyncio.current_task()
+    try:
+        before = 0.0
+        for at in CODEX_RECHECK_AT:
+            await asyncio.sleep(at - before)
+            before = at
+            payload = _codex_pending[sid]["last"][1]
+            session, how = await _resolve_pane(None, None, payload.get("cwd"), agent="codex",
+                                               **_codex_clues(payload, "codex"))
+            if not session:
+                continue
+            event, payload, ts = _codex_pending[sid]["last"]
+            # 상태만 맞춘다. 큐·위임·낭독은 이미 지난 이벤트라 소급하지 않는다.
+            if agent_status.get_state(sid):
+                state = agent_status.attach(sid, session, how)
+            else:
+                state = agent_status.on_event(event, payload, session=session, agent="codex", ts=ts, how=how)
+            if state is None:
+                continue
+            _log_attribution("recheck", sid, None, session, how, hook_identity.FOREIGN)
+            await _broadcast_agent({"type": "agent_event", "event": "bind",
+                                    "state": agent_status.public_entry(state), "resolved_by": how})
+            return
+    except Exception as e:  # noqa: BLE001 — 다음 훅이 다시 판정한다
+        logger.debug(f"Codex 칸 재판정 실패: {type(e).__name__}")
+    finally:
+        if (_codex_pending.get(sid) or {}).get("task") is me:
+            del _codex_pending[sid]
+
 
 async def _resolve_pane(*clues, **kw) -> tuple:
     """pane id/cwd → tmux 세션. tmux 를 부르므로(2초 기한 서브프로세스) 이벤트 루프가 아니라 `proc` 풀에서
@@ -522,22 +601,24 @@ async def agent_event(request: Request):
         pane_verified=verdict == hook_identity.OK,
         # Claude 훅은 pane 셸의 자식이다. pane이 없으면 tmux 밖의 Claude라 cwd로 붙이지 않는다.
         cwd_fallback=agent_name == "codex",
-        bound=agent_status.bound_session(payload.get("session_id")) if agent_name == "codex" else None)
+        **_codex_clues(payload, agent_name))
     if how == "foreign-tmux":
         logger.debug("훅이 우리 소켓이 아닌 tmux에서 왔다 — pane id 폐기")
     verified = {hook_identity.OK: True, hook_identity.CHILD: False}.get(verdict)
     if verdict == hook_identity.OK and _agent_pid and agent_name in ("claude", "codex") and session:
         _remember_cli(_agent_pid, agent_name, body.get("pane"))
-    (logger.info if verdict in (hook_identity.CHILD, hook_identity.FOREIGN) else logger.debug)(
-        "훅 %s sid=%s pane=%s → %s(%s), 프로세스 판정 %s", event,
-        str(payload.get("session_id"))[:8], body.get("pane"), session, how, verdict)
+    _log_attribution(event, payload.get("session_id"), body.get("pane"), session, how, verdict)
     ts = body.get("ts") if isinstance(body.get("ts"), int) else None
 
     # P2-1(ADR-34) — 훅이 자기 이름을 이미 실어 보내는데(`report_seen.mark` 아래
     # 줄이 그 값을 쓰고 있었다) 정작 엔트리에는 안 갔다. `on_event`가 1차 신호로
     # 받아 세션(agent_detector)보다 우선 적용한다.
     state = agent_status.on_event(event, payload, session=session, agent=agent_name,
-                                  verified=verified, ts=ts)
+                                  verified=verified, ts=ts, how=how)
+    if agent_name == "codex":
+        _codex_recheck(event, payload, state, how, ts)
+    # 추정으로 고른 칸(elimination)은 표시만 한다 — 틀리면 큐·위임 결과·낭독이 다른 에이전트에게 간다.
+    guessed = how == codex_threads.WEAK
     if event in agent_status.subagents.LIFECYCLE:
         return {"ok": True, "state": agent_status.public_entry(state) if state else None,
                 "queue_scheduled": False, "resolved_by": how, "identity": verdict}
@@ -581,7 +662,7 @@ async def agent_event(request: Request):
     if state is not None and not released:
         try:
             from voice_sessions import coordinator
-            coordinator.completion(body, session or state.get("tmux_session"))
+            coordinator.completion(body, None if guessed else session or state.get("tmux_session"))
         except Exception as e:
             logger.warning("음성 완료 예약 실패: %s", type(e).__name__)
     # 턴 체크포인트(checkpoint_jobs.py) — 저장소별로 켠 곳에서만 동작하고, 기다리지 않으며(git은 `ckpt` 풀),
@@ -601,7 +682,7 @@ async def agent_event(request: Request):
     # 상태 판정이 서버로 옮겨온 이상, 큐도 같은 판정을 봐야 한다(나중에 done에
     # 이르는 경로가 하나 더 생겨도 큐 쪽을 또 고칠 필요가 없다).
     queued = False
-    if not payload.get("agent_id") and (state or {}).get("status") == agent_status.DONE:
+    if not guessed and not payload.get("agent_id") and (state or {}).get("status") == agent_status.DONE:
         try:
             import queue_runner
             import tmux_target
@@ -635,7 +716,7 @@ async def agent_event(request: Request):
                 logger.warning(f"큐 드레인 예약 실패: {e}")
 
     # 위임 — 자식 세션의 턴 종료·승인 대기를 부모에게 알린다(delegation.py). 실패가 훅 응답을 막으면 안 된다.
-    _deleg_session = session or (state or {}).get("tmux_session")
+    _deleg_session = None if guessed else session or (state or {}).get("tmux_session")
     _deleg_status = (state or {}).get("status")
     if _deleg_session and _deleg_status in (agent_status.DONE, agent_status.WAITING, agent_status.WORKING):
         try:

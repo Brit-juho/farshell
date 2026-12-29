@@ -202,6 +202,8 @@ class PaneInfo:
     origin: str = "external"
     # 활성 window의 활성 pane인가 — 세션의 「지금 위치」를 대표하는 pane(워크트리 소속 추론이 쓴다).
     active: bool = False
+    # 터미널 제목. Codex가 대화 이름을 쓴다(codex_threads). 화면·로그로 내보내지 않는다.
+    title: str = ""
 
 
 # 세션을 만든 곳. 기록 값은 이 화이트리스트뿐이고 "external"은 값이 아니라 "기록 없음"이다
@@ -259,7 +261,7 @@ def get_all_panes() -> list[PaneInfo]:
 
     purplemux getAllPanesInfo 패턴: list-panes -a 한 번으로 N개 세션 처리.
     """
-    fmt = "#{session_name}\t#{pane_current_command}\t#{pane_pid}\t#{pane_current_path}\t#{pane_id}\t#{@fsh_wt}\t#{@fsh_origin}\t#{window_active}#{pane_active}"
+    fmt = "#{session_name}\t#{pane_current_command}\t#{pane_pid}\t#{pane_current_path}\t#{pane_id}\t#{@fsh_wt}\t#{@fsh_origin}\t#{window_active}#{pane_active}\t#{pane_title}"
     text = run_text(["list-panes", "-a", "-F", fmt])
     if not text:
         return []
@@ -267,7 +269,7 @@ def get_all_panes() -> list[PaneInfo]:
     for line in text.strip().split("\n"):
         if not line:
             continue
-        parts = line.split("\t")
+        parts = line.split("\t", 8)   # 제목(마지막)에는 무엇이든 들어올 수 있다
         if len(parts) < 3:
             continue
         try:
@@ -284,6 +286,7 @@ def get_all_panes() -> list[PaneInfo]:
                 wt_tag=parts[5] if len(parts) > 5 else "",
                 origin=normalize_origin(parts[6] if len(parts) > 6 else ""),
                 active=len(parts) > 7 and parts[7] == "11",
+                title=parts[8] if len(parts) > 8 else "",
             )
         )
     return panes
