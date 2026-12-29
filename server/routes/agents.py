@@ -521,7 +521,8 @@ async def agent_event(request: Request):
         *clues, agent=agent_name,
         pane_verified=verdict == hook_identity.OK,
         # Claude 훅은 pane 셸의 자식이다. pane이 없으면 tmux 밖의 Claude라 cwd로 붙이지 않는다.
-        cwd_fallback=agent_name == "codex")
+        cwd_fallback=agent_name == "codex",
+        bound=agent_status.bound_session(payload.get("session_id")) if agent_name == "codex" else None)
     if how == "foreign-tmux":
         logger.debug("훅이 우리 소켓이 아닌 tmux에서 왔다 — pane id 폐기")
     verified = {hook_identity.OK: True, hook_identity.CHILD: False}.get(verdict)
