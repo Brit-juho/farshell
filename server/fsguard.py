@@ -851,6 +851,27 @@ def voice_transcript_path(tool: str, value: str):
     return None
 
 
+def codex_index_path(transcript_path: str | None) -> Path:
+    """대화 이름 목록(`session_index.jsonl`)의 resolve된 경로. 훅이 보낸 기록 경로에서 Codex 홈을 구하되,
+    기본 Codex 홈이나 FarShell 관리 프로필 폴더 바로 아래일 때만 믿는다. 기록 경로가 없으면 기본 홈."""
+    import codex_hooks
+    import vt_paths
+    home = codex_hooks.settings_path().parent.resolve()
+    if isinstance(transcript_path, str) and transcript_path and len(transcript_path) <= 4096:
+        path = Path(transcript_path).expanduser().resolve()
+        found = next((p.parent for p in path.parents if p.name in ("sessions", "archived_sessions")), None)
+        profiles = (vt_paths.state_dir() / "agent-profiles").resolve()
+        managed = (found is not None and found.is_relative_to(profiles)
+                   and len(found.relative_to(profiles).parts) == 2 and found.name == "codex")
+        if found is None or not (found == home or managed):
+            raise FsDenied(tr("기록에 접근할 수 없습니다"))
+        home = found
+    index = (home / "session_index.jsonl").resolve()
+    if not index.is_relative_to(home):
+        raise FsDenied(tr("기록에 접근할 수 없습니다"))
+    return index
+
+
 def subagent_transcript_path(cli: str, parent_id: str, agent_id: str,
                              raw_path: str | None, parent_transcript: str | None = None) -> Path:
     """Narrow exception for one verified CLI child; never alters browse roots."""

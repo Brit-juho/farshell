@@ -30,6 +30,7 @@ from __future__ import annotations
 import os
 from typing import Optional
 
+import codex_threads
 import tmux_runner
 
 
@@ -87,14 +88,18 @@ def session_for_cwd(cwd: Optional[str], prefer_command: Optional[str] = None) ->
 
 def resolve(pane: Optional[str], tmux_env: Optional[str], cwd: Optional[str],
             *, agent: Optional[str] = None, pane_verified: bool = False,
-            cwd_fallback: bool = True, bound: Optional[str] = None) -> tuple[Optional[str], str]:
+            cwd_fallback: bool = True, bound: Optional[str] = None, bound_weak: bool = False,
+            sid: Optional[str] = None, transcript: Optional[str] = None) -> tuple[Optional[str], str]:
     """3단 해석. (세션 이름 또는 None, 근거) 를 반환한다.
 
     근거 문자열은 진단용이다 — `fsh pane report`와 로그가 "왜 이 세션으로
     판정했는지"를 보여줘야 사용자가 오탐을 신고할 수 있다.
       pane          — 자기보고 pane id로 정확 매칭
       cwd           — cwd가 유일해서 매칭
-      bound         — cwd로는 못 정했지만 이 Codex 대화가 이미 연결돼 있던 칸이고 거기 아직 Codex가 떠 있음
+      thread-title  — (Codex) 칸 제목의 대화 이름이 이 session_id의 저장된 이름과 같다. pane과 함께 확실한 근거
+      bound         — (Codex) 이 대화가 이미 연결돼 있던 칸이고 제목이 다른 대화를 가리키지 않는다
+      thread-argv   — (Codex) 그 칸의 프로세스가 `codex resume <이 session_id>`다
+      elimination   — (Codex) 같은 폴더 후보에서 제목이 다른 대화인 칸을 빼고 하나 남았다. 표시에만 쓴다
       foreign-tmux  — 우리 소켓이 아니라 pane id를 버렸고 cwd로도 못 찾음
       ambiguous     — cwd 후보가 둘 이상 → 포기(아무것도 강조하지 않는다)
       pane-gone     — 우리 소켓의 pane id인데 그 pane이 이미 없음 → cwd로 추측하지 않는다
@@ -125,12 +130,14 @@ def resolve(pane: Optional[str], tmux_env: Optional[str], cwd: Optional[str],
         return None, "pane-gone"
     if not cwd_fallback:
         return None, "foreign-tmux" if pane else "no-pane"
+    if agent == "codex":
+        panes = tmux_runner.get_all_panes()
+        session, how = codex_threads.locate(panes, sid, cwd, codex_threads.names(transcript), bound, bound_weak)
+        if session and how:
+            return session, how
     session = session_for_cwd(cwd, prefer_command="codex" if agent == "codex" else None)
     if session:
         return session, "cwd"
-    if agent == "codex" and bound and any(
-            p.session == bound and os.path.basename(p.command or "") == "codex" for p in tmux_runner.get_all_panes()):
-        return bound, "bound"
     if pane and not trusted_pane:
         return None, "foreign-tmux"
     if cwd:

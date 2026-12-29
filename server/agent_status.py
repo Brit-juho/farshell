@@ -68,6 +68,7 @@ import re
 import time
 
 import bg_shells
+import codex_threads
 import subagents
 from typing import Callable, Optional
 from i18n import tr
@@ -164,17 +165,18 @@ def _prune_retired(now: float) -> None:
 _REVIVE_EVENTS = frozenset({"prompt", "user_prompt_submit", "pre", "permission", "permission_request", "subagent_start"})
 
 
-def _revive_codex(key: str, event: str, ts: Optional[int], session: Optional[str], host: str) -> None:
+def _revive_codex(key: str, event: str, ts: Optional[int], session: Optional[str], host: str,
+                  how: Optional[str] = None) -> None:
     """은퇴한 Codex 대화에 새 작업이 시작됐으면 엔트리를 되돌린다.
 
-    Codex는 대화를 계속하면서도 같은 session_id로 SessionEnd를 보낸다(0.180.0 실측: 기록 파일이 새로 나뉠 때).
+    Codex는 대화를 계속하면서도 같은 session_id로 SessionEnd를 보낸다(0.180.0 실측: Esc Esc로 이전 지시를 고쳐 다시 보낼 때).
     Claude와 달리 되살리는 SessionStart 훅이 등록돼 있지 않아, 종료보다 **나중에** 받은 새 작업 신호로 판단한다.
     시각이 없는 옛 훅은 앞뒤를 알 수 없어 그대로 무시한다."""
     gone = _retired.get(key)
     if gone is None or event not in _REVIVE_EVENTS or not isinstance(ts, int) or ts <= gone["ts"]:
         return
     owner = _owner_entry(session, host)
-    if owner is not None:
+    if owner is not None and how != codex_threads.TITLE:
         return   # 그 칸은 이미 다른 대화의 것이다. 은퇴 기록은 남겨 두어 다음 신호가 다시 시도한다.
     del _retired[key]
     ent = gone["ent"]
@@ -190,6 +192,32 @@ def _revive_codex(key: str, event: str, ts: Optional[int], session: Optional[str
     ent.pop("badge", None)
     _state[key] = ent
     logger.info("agent %s: 종료 뒤 %s — 대화를 되살림(%s)", key[:8], event, gone["reason"])
+
+
+def _bind(ent: dict, session: str, how: Optional[str]) -> None:
+    if ent.get("tmux_session") != session:
+        ent.pop("_tmux_uid", None)   # 옛 칸의 id가 남으면 다음 대조가 옛 이름으로 되돌린다
+        ent["tmux_session"] = session
+    if how == codex_threads.WEAK:
+        ent["_weak_bind"] = True
+    else:
+        ent.pop("_weak_bind", None)
+
+
+def attach(sid: str, session: str, how: str, host: str = LOCAL_HOST) -> Optional[dict]:
+    """어느 칸인지 몰랐던 대화를 칸에 연결한다(이름이 생긴 뒤의 재판정). 바뀐 것이 없으면 None. 상태는 그대로 둔다."""
+    key = _key(sid, host)
+    ent = _state.get(key)
+    if ent is None or ent.get("tmux_session") or not _gate("bind", {}, key, session, host, None, how):
+        return None
+    _bind(ent, session, how)
+    return ent
+
+
+def bound_weak(sid: Optional[str], host: str = LOCAL_HOST) -> bool:
+    """지금 연결이 표시용 추정인가(`codex_threads.WEAK`)."""
+    ent = _state.get(_key(sid, host)) if sid else None
+    return bool(ent and ent.get("_weak_bind"))
 
 
 def bound_session(sid: Optional[str], host: str = LOCAL_HOST) -> Optional[str]:
@@ -680,7 +708,7 @@ _HOOK_EVENTS = ("prompt", "user_prompt_submit", "permission", "permission_reques
 
 
 def _gate(event: str, payload: dict, key: str, session: Optional[str], host: str,
-          verified: Optional[bool] = None) -> bool:
+          verified: Optional[bool] = None, how: Optional[str] = None) -> bool:
     """이 훅 이벤트를 상태에 반영해도 되는가(모듈 주석 「세션 소유자」).
 
     False면 호출부는 아무것도 바꾸지 않는다. 판정 자체가 소유자를 정하거나 옛 소유자를
@@ -724,7 +752,9 @@ def _gate(event: str, payload: dict, key: str, session: Optional[str], host: str
             _claim(name, key, host)
         return True
     if owner_key != key:
-        if verified is True and event != "session_end":
+        if (verified is True or how == codex_threads.TITLE) and event != "session_end":
+            # `thread-title`은 Codex가 그 칸의 제목에 이 대화를 띄워 둔 것을 확인한 것이다 — Codex에는
+            # SessionStart 훅이 없고 옛 대화의 SessionEnd는 30분 뒤에야 온다.
             # 그 pane의 포그라운드 에이전트가 다른 session_id로 말한다 — 소유자가 바뀌었는데
             # SessionStart를 못 받은 경우(훅 미등록·유실)다. 옛 소유자를 은퇴시킨다.
             _retire(owner_key, now)
@@ -757,7 +787,8 @@ def _clear_prompt(ent: dict) -> None:
 
 def on_event(event: str, payload: dict, session: Optional[str] = None,
              host: str = LOCAL_HOST, agent: Optional[str] = None,
-             verified: Optional[bool] = None, ts: Optional[int] = None) -> Optional[dict]:
+             verified: Optional[bool] = None, ts: Optional[int] = None,
+             how: Optional[str] = None) -> Optional[dict]:
     """훅 이벤트 처리.
 
     Args:
@@ -775,6 +806,8 @@ def on_event(event: str, payload: dict, session: Optional[str] = None,
                `_apply_agent`로 엔트리에 박는다. 세션(컨테이너)에서 추측하는
                `agent_detector`보다 우선하는 1차 신호다(§2.4).
         verified: hook_identity의 판정(True=ok, False=child, None=모름). `_gate` 참고.
+        how: pane_resolve의 근거. `thread-title`이면 Codex 대화 전환(`/new`·`/resume`)으로 보고
+             칸의 소유권을 넘겨받는다.
         ts: 훅이 이벤트를 받은 시각(ns). 같은 엔트리에 이보다 늦게 받은 이벤트가 이미
             반영됐으면 이 이벤트를 버린다 — 2초 타임아웃으로 늦게 도착한 pre가 stop 뒤에
             working을 되살리지 않게(seq 최고수위).
@@ -795,7 +828,7 @@ def on_event(event: str, payload: dict, session: Optional[str] = None,
     if sub and event not in {"pre", "post", "post_failure", "permission", "permission_request", "subagent_start", "subagent_stop", "stop_failure"}:
         return None
     if agent == "codex" and key in _retired:
-        _revive_codex(key, event, ts, session, host)
+        _revive_codex(key, event, ts, session, host, how)
     prev = _state.get(key)
     if (sub or event in subagents.LIFECYCLE) and prev is None:
         return None  # A child cannot claim a missing/released parent's pane.
@@ -803,7 +836,7 @@ def on_event(event: str, payload: dict, session: Optional[str] = None,
             and ts < prev["_ts"]):
         logger.debug(f"agent {key}: 늦게 도착한 {event} — 버림")
         return None
-    if not _gate(event, payload, key, session, host, verified):
+    if not _gate(event, payload, key, session, host, verified, how):
         return None
     # Claude Code 훅 JSON은 이벤트 종류와 무관하게 항상 cwd를 담고 있다.
     cwd = payload.get("cwd")
@@ -842,7 +875,7 @@ def on_event(event: str, payload: dict, session: Optional[str] = None,
     if not sub and event not in subagents.LIFECYCLE:
         _apply_agent(ent, agent)
         if session:
-            ent["tmux_session"] = session
+            _bind(ent, session, how)
         # 본체 훅이 알려 준 마지막 권한 모드 — 받는 쪽 메시지 정책(`authz/inbound.py` auto)의 근거. 내부용(`_`)이라 화면에 안 나간다.
         pm = payload.get("permission_mode")
         if isinstance(pm, str) and 0 < len(pm) <= 40:
