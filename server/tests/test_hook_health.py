@@ -264,6 +264,14 @@ def test_push_is_off_by_default_and_fires_once_on_transition(env, monkeypatch):
     assert len(sent) == 1
 
 
+def test_codex_config_duplicates_are_reported_but_stay_ok(env):
+    stray = '[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = "command"\ncommand = "/old/server/agent_hook.sh stop codex"\n\n'
+    env["codex"].write_text(stray + env["codex"].read_text())
+    r = run(hh.refresh())
+    assert r["health"]["codex"]["state"] == "ok", "경고일 뿐 이상 상태는 아니다"
+    assert r["payload"]["tools"]["codex"]["configDuplicates"] == {"count": 1, "events": ["Stop"]}
+
+
 def test_route_keeps_old_shape_and_adds_health(env):
     from starlette.testclient import TestClient
     import main

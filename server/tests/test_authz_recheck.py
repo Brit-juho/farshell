@@ -251,12 +251,14 @@ def test_agent_message_is_blocked_when_the_grant_is_revoked_before_typing(tm, ty
 
     r = queue_runner.drain_once("b", session_scoped=True)
 
-    assert r["drained"] == 0 and r["reason"] == "grant_revoked" and typed.keys == []
-    assert only_item("b")["blocked_reason"] == "grant_revoked"
+    # grant 가 사라지면 받는 쪽 정책을 다시 본다 — 기본 auto 에 받는 세션 모드를 모르니 hold(입력하지 않는다).
+    assert r["drained"] == 0 and r["reason"] == "inbound_hold" and typed.keys == []
+    assert only_item("b")["blocked_reason"] == "inbound_hold"
+    assert queue_store.blocked_text("inbound_hold"), "막힌 이유를 사람이 읽는 문구로 보인다"
     m = agent_msg.get(msg["id"])
-    assert m["status"] == agent_msg.STATUS_BLOCKED and m["reason"] == "grant_revoked"      # 메시지 상태도 맞춘다
+    assert m["status"] == agent_msg.STATUS_BLOCKED and m["reason"] == "inbound_hold"      # 메시지 상태도 맞춘다
     rows = audit_rows("msg.queue")
-    assert rows and rows[0]["result"] == "denied" and rows[0]["reason"] == "grant_revoked"
+    assert rows and rows[0]["result"] == "denied" and rows[0]["reason"] == "inbound_hold"
     from authz import denylog
     for f in (audit.path(), denylog.path()):                       # 거부는 별도 파일에 남는다
         assert "안녕" not in (f.read_text(encoding="utf-8") if f.exists() else "")

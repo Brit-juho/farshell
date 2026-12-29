@@ -2440,6 +2440,25 @@ _hooks_dup_warn() {
   echo "    $(_t '제거: fsh hooks dedupe')"
 }
 
+# ~/.codex/config.toml 안, FarShell 관리 블록 밖에 남은 FarShell 훅 사본(관리 블록 이전 설치·손 복사) 경고.
+# Codex는 둘 다 실행해서 이벤트가 두 번 들어온다. $1=full|short, 없으면 아무것도 안 낸다.
+_hooks_config_dup_warn() {
+  local mode="${1:-full}" py="${VT_PYTHON:-python3}" dups n
+  dups="$("$py" "$VT_DIR/server/codex_hooks.py" config-duplicates 2>/dev/null)" || return 0
+  [ -z "$dups" ] && return 0
+  n="$(printf '%s\n' "$dups" | grep -c .)"
+  echo ""
+  echo "  ⚠ $(_t 'Codex config.toml 에 FarShell 관리 블록 밖의 FarShell 훅 {n}개가 더 있습니다 — 같은 Codex 이벤트가 두 번 들어옵니다.' n="$n")"
+  if [ "$mode" = "full" ]; then
+    local ev args tag
+    while IFS=$'\t' read -r ev args tag; do
+      [ -z "$ev" ] && continue
+      printf "      %-18s agent_hook.sh %s\n" "$ev" "$args"
+    done <<< "$dups"
+  fi
+  echo "    $(_t '제거: fsh hooks dedupe')"
+}
+
 cmd_hooks() {
   local sub="${1:-status}"
   local py="${VT_PYTHON:-python3}"
@@ -2480,6 +2499,7 @@ cmd_hooks() {
         done <<< "$codex_out"
       fi
       _hooks_dup_warn full
+      _hooks_config_dup_warn full
       # 등록돼 있다고 **동작하는 것은 아니다.** 훅은 Claude를 막으면 안 되므로
       # 실패해도 조용히 넘어가는데, 그래서 인증이 막히면 아무도 모른 채 죽는다 —
       # 실제로 `POST /api/agent/event`가 1,440번 전부 401이었고(2026-09-17)
@@ -2512,6 +2532,7 @@ cmd_hooks() {
       "$py" "$VT_DIR/server/claude_hooks.py" install
       "$py" "$VT_DIR/server/codex_hooks.py" install
       _hooks_dup_warn short
+      _hooks_config_dup_warn short
       echo ""
       ;;
     dedupe)
@@ -2523,7 +2544,7 @@ cmd_hooks() {
         *) echo "  $(_t '사용법: fsh hooks dedupe [--dry-run]')"; return 1 ;;
       esac
       echo ""
-      echo "  🪝 $(_t 'Codex hooks.json 의 FarShell 중복 훅 제거')${dry:+ (dry-run)}"
+      echo "  🪝 $(_t 'Codex 의 FarShell 중복 훅 제거 (hooks.json · config.toml 관리 블록 밖)')${dry:+ (dry-run)}"
       echo ""
       "$py" "$VT_DIR/server/codex_hooks.py" dedupe $dry
       local drc=$?
@@ -4297,6 +4318,11 @@ print(('ok|' if sel and sel['ready'] else 'warn|') + (sel['label'] + ('|ready' i
     if [ -n "$_codex_dups" ]; then
       _codex_dup_n="$(printf '%s\n' "$_codex_dups" | grep -c .)"
       _check "Codex hooks.json" warn "$(_t "FarShell 훅 {n}개 중복(앱 가져오기) — 이벤트가 두 번 들어옴. 'fsh hooks dedupe'" n="$_codex_dup_n")"
+    fi
+    local _codex_cdups
+    _codex_cdups="$("${VT_PYTHON:-python3}" "$VT_DIR/server/codex_hooks.py" config-duplicates 2>/dev/null)"
+    if [ -n "$_codex_cdups" ]; then
+      _check "Codex config.toml" warn "$(_t "관리 블록 밖 FarShell 훅 {n}개 — 이벤트가 두 번 들어옴. 'fsh hooks dedupe'" n="$(printf '%s\n' "$_codex_cdups" | grep -c .)")"
     fi
   fi
 

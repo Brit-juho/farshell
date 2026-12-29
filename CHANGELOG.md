@@ -22,6 +22,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Changed
 
+- `fsh hooks`, `fsh doctor` and the hook status API now warn when `~/.codex/config.toml` holds FarShell hooks outside the FarShell-managed block (left by an older install or a hand copy). Codex runs both copies, so every Codex event reached FarShell twice while the hook check still said everything was fine. `fsh hooks dedupe` now removes those copies as well (backup first; the managed block, other hooks and settings stay).
 - Phone session tiles: tapping a finished, not-yet-seen session now marks it seen and opens it at once, like the desktop list (it used to take two taps — the first one only cleared the mark).
 - The agent access request window no longer closes when you click outside it, so a stray click cannot hide pending requests until the next one arrives. The X button, Esc and 「나중에」 (Later) still close it.
 - Repository marks: 41 icons (was 17) and 12 colors (was 6). The new colors (orange, lime, teal, indigo, pink) mix two of the theme's terminal colors so they follow every skin; gray uses the secondary text color. Saved marks are unchanged.
@@ -33,6 +34,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- A queued agent message that is stopped before typing because the receiver's message policy holds or refuses it now shows a readable reason in the prompt queue instead of the raw code `inbound_hold` / `inbound_refuse`.
+- `fsh hooks install` / `fsh sync` no longer delete Codex hook trust records. Codex can store them inside the FarShell-managed block of `~/.codex/config.toml`, and reinstalling rewrote that part, dropping the trust of every hook (including non-FarShell ones) so Codex treated them as unreviewed. `fsh hooks uninstall` keeps them too.
 - Terminal text could turn into scrambled glyph fragments when many sessions were open (worse on a machine with many sessions). Sessions that are not on screen now release their WebGL renderer and take it back when shown again, so the number of GPU contexts follows the visible panes instead of the session count; web-font loads and file-window repaints also clear the glyph cache once per burst and only for visible terminals. The initial-payload cap is 301 KiB (was 300 KiB).
 
 - Session sidebar: internal subagent rows under a session now line up with the repository branch graph. Their branch is drawn on the same line as the session (main checkout or worktree branch), and the trunk and branch lines no longer break across the subagent rows or between a session and its first subagent.

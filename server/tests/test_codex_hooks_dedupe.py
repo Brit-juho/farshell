@@ -1,6 +1,7 @@
 """~/.codex/hooks.json 에 복제된 FarShell 훅(Codex 앱 가져오기) 감지·제거."""
 
 import json
+import tomllib
 import stat
 
 import pytest
@@ -133,3 +134,86 @@ def test_main_dedupe_args(home):
     assert ch.main(["x", "dedupe", "--dry-run"]) == 0
     assert len(ch.find_foreign_farshell_hooks()) == 3
 
+
+
+# ── config.toml 안, 관리 블록 밖의 FarShell 훅 사본 ─────────────────────────────
+
+_STRAY = '''
+[[hooks.PreToolUse]]
+matcher = "*"
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "/old/farshell/server/agent_hook.sh pre codex"
+
+[[hooks.Stop]]
+[[hooks.Stop.hooks]]
+type = "command"
+command = "'/a b/server/agent_hook.sh' stop codex"
+
+[[hooks.Stop]]
+[[hooks.Stop.hooks]]
+type = "command"
+command = "/usr/bin/own-stop-hook"
+'''
+
+
+def test_config_duplicates_finds_copies_outside_the_managed_block():
+    text, _ = ch.apply_install(_STRAY)
+    found = ch.find_config_duplicates(text)
+    # 관리 블록 안의 8개는 세지 않고, 밖의 FarShell 사본 둘만 센다(인용된 경로 포함). 남의 훅은 무시.
+    assert found == [("PreToolUse", "pre codex", "codex"), ("Stop", "stop codex", "codex")]
+
+
+def test_config_duplicates_empty_for_a_clean_install_and_for_codex_trust_state():
+    text, _ = ch.apply_install("")
+    text += '\n[hooks.state."/x/config.toml:stop:0:0"]\ntrusted_hash = "sha256:00"\n'
+    assert ch.find_config_duplicates(text) == []
+    assert ch.find_config_duplicates("") == []
+
+
+def test_config_duplicates_cli_output(home, capsys):
+    text, _ = ch.apply_install(_STRAY)
+    (home / "config.toml").write_text(text)
+    assert ch.main(["codex_hooks.py", "config-duplicates"]) == 0
+    assert capsys.readouterr().out.splitlines() == ["PreToolUse\tpre codex\tcodex", "Stop\tstop codex\tcodex"]
+
+
+def test_config_duplicates_cli_is_silent_without_a_file(home, capsys):
+    assert ch.main(["codex_hooks.py", "config-duplicates"]) == 0
+    assert capsys.readouterr().out == ""
+
+
+def test_config_dedupe_removes_only_farshell_copies_outside_the_block():
+    text, _ = ch.apply_install('model = "keep"\n' + _STRAY)
+    merged, removed = ch.apply_config_dedupe(text)
+    assert [(e, a) for e, a, _t in removed] == [("PreToolUse", "pre codex"), ("Stop", "stop codex")]
+    assert ch.find_config_duplicates(merged) == []
+    parsed = tomllib.loads(merged)
+    assert parsed["model"] == "keep"
+    stop_cmds = [h["command"] for g in parsed["hooks"]["Stop"] for h in g["hooks"]]
+    assert "/usr/bin/own-stop-hook" in stop_cmds, "남의 훅은 남긴다"
+    for event in ch.EVENTS:  # 관리 블록 안 8개는 그대로
+        assert any(ch.SCRIPT_NAME in h["command"] for g in parsed["hooks"][event] for h in g["hooks"])
+    assert ch.apply_config_dedupe(merged) == (merged, [])
+
+
+def test_config_dedupe_mixed_group_keeps_the_other_hook():
+    mixed = ('[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = "command"\ncommand = "/old/server/agent_hook.sh stop codex"\n\n'
+             '[[hooks.Stop.hooks]]\ntype = "command"\ncommand = "/usr/bin/mine"\n\n')
+    text, _ = ch.apply_install(mixed)
+    merged, removed = ch.apply_config_dedupe(text)
+    assert len(removed) == 1
+    groups = tomllib.loads(merged)["hooks"]["Stop"]
+    assert [h["command"] for h in groups[0]["hooks"]] == ["/usr/bin/mine"]
+
+
+def test_dedupe_cli_handles_config_toml_with_backup(home, capsys):
+    text, _ = ch.apply_install(_STRAY)
+    (home / "config.toml").write_text(text)
+    assert ch.main(["codex_hooks.py", "dedupe", "--dry-run"]) == 0
+    assert (home / "config.toml").read_text() == text
+    assert ch.main(["codex_hooks.py", "dedupe"]) == 0
+    out = capsys.readouterr().out
+    assert "2" in out and ch.find_config_duplicates((home / "config.toml").read_text()) == []
+    assert (home / "config.toml.vtbak").read_text() == text

@@ -269,6 +269,28 @@ them tagged `claude` — which mislabels the agent and bypasses the cwd attribut
 `fsh hooks dedupe [--dry-run]`: removes only `agent_hook.sh` entries, keeps other hooks,
 prunes emptied groups/events, writes `hooks.json.vtbak` once and the file atomically with
 its indentation preserved; idempotent. A broken `hooks.json` is left untouched.
+
+**Copies inside `config.toml` outside the managed block:** an install from before the
+`# >>> farshell:hooks` markers, or a hand copy, can leave FarShell hooks in `config.toml`
+outside the managed block. Codex runs both, so each event reaches the server twice, while
+`plan_text` still reports `ok` (the wanted command is present). `codex_hooks.find_config_duplicates()`
+finds them line by line (`[[hooks.<event>.hooks]]` tables with an `agent_hook.sh` command outside
+the markers); `codex_hooks.py config-duplicates` prints them in the `duplicates` format.
+`fsh hooks status` lists them, `fsh hooks install` warns in one line, `fsh doctor` adds a
+`Codex config.toml` warning, and `GET /api/hooks/status` carries `tools.codex.configDuplicates`
+(`count`, `events`). A warning, not a failure. `fsh hooks dedupe [--dry-run]` removes them too
+(after `hooks.json`): a group whose hooks are all FarShell's goes as a whole, a mixed group keeps the
+other hook; the managed block, other settings and Codex trust records stay. The result is parsed and
+compared before writing (anything else changed -> refused, file untouched); `config.toml.vtbak` is
+the backup.
+
+**Codex trust records survive install and uninstall.** Codex stores hook trust as
+`[hooks.state]` / `[hooks.state."<hook id>"]` tables and may write them right after the hooks
+tables — inside the managed block, above `STATE_BOUNDARY`. `apply_install` rewrites everything
+above the boundary, so it now first moves those tables below the boundary (tables already there
+win; nothing is declared twice), and `apply_uninstall` keeps every state table when it removes the
+block. Before this, a reinstall deleted all trust records, including those of other hooks
+(`hooks.json`, plugins, other projects), and Codex treated those hooks as unreviewed.
 **Register `agent_hook.sh stop` only, never `tts_hook.sh` directly** — `agent_hook.sh` already calls it for `stop`, so registering both sends each ntfy notification twice.
 
 - Speech: `server/voice_sessions.py` applies session policy, output ownership and serial playback; `voice_completion.py` extracts Claude/Codex final responses.

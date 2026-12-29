@@ -153,6 +153,14 @@ def compute() -> dict:
         # hooks.json 에 복제된 FarShell 훅(Codex 앱 가져오기). 경고일 뿐 ok 에는 영향 없다.
         dup_events = [event for event, _args, _tag in codex_hooks.find_foreign_farshell_hooks()]
         tools["codex"]["duplicates"] = {"count": len(dup_events), "events": dup_events}
+        # config.toml 안, 관리 블록 밖에 남은 FarShell 훅 사본. 이것도 경고일 뿐 ok 에는 영향 없다.
+        cfg_dup_events: list[str] = []
+        try:
+            cfg_dup_events = [event for event, _a, _t in codex_hooks.find_config_duplicates(
+                codex_hooks.settings_path().read_text(encoding="utf-8"))]
+        except (OSError, UnicodeDecodeError):
+            pass
+        tools["codex"]["configDuplicates"] = {"count": len(cfg_dup_events), "events": cfg_dup_events}
         payload = {
             "ok": all(tool["ok"] for tool in tools.values()),
             # 기존 클라이언트 호환: 최상위 events는 계속 Claude 이벤트다.
