@@ -34,6 +34,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- Codex session state and sub-agents no longer disappear for up to an hour in the middle of a conversation. Codex can send its session-end hook and then continue the same conversation; FarShell treated everything after it as late events of a finished session. A new prompt, tool call, approval request or sub-agent start received after the end now brings the conversation back with its pane and sub-agents, even when several Codex sessions share a folder.
+
 - A queued agent message that is stopped before typing because the receiver's message policy holds or refuses it now shows a readable reason in the prompt queue instead of the raw code `inbound_hold` / `inbound_refuse`.
 - `fsh hooks install` / `fsh sync` no longer delete Codex hook trust records. Codex can store them inside the FarShell-managed block of `~/.codex/config.toml`, and reinstalling rewrote that part, dropping the trust of every hook (including non-FarShell ones) so Codex treated them as unreviewed. `fsh hooks uninstall` keeps them too.
 - Terminal text could turn into scrambled glyph fragments when many sessions were open (worse on a machine with many sessions). Sessions that are not on screen now release their WebGL renderer and take it back when shown again, so the number of GPU contexts follows the visible panes instead of the session count; web-font loads and file-window repaints also clear the glyph cache once per burst and only for visible terminals. The initial-payload cap is 301 KiB (was 300 KiB).

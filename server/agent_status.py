@@ -54,7 +54,7 @@ tmux 세션 하나에는 **그 pane을 지금 가진 에이전트 세션 하나*
 
   - 소유자는 SessionStart(startup/resume/clear)가 정하거나, 소유자가 없을 때 첫 이벤트가
     차지한다. 바뀌면 옛 소유자는 **은퇴**한다(엔트리 삭제, 이후 이벤트 무시).
-    resume은 은퇴한 대화를 되살린다.
+    resume은 은퇴한 대화를 되살린다. Codex는 SessionStart 없이 되살아난다(`_revive_codex`).
   - 소유자가 아닌 session_id의 이벤트는 상태에 반영하지 않는다.
   - SessionEnd는 완료가 아니라 **반납**이다 — `/clear` 한 번이 「완료」 30분 + 큐 투입이
     되던 경로를 끊는다.
@@ -94,8 +94,9 @@ _state: dict[str, dict] = {}
 
 # (host, tmux 세션 이름) → 소유자 엔트리의 _key. 모듈 주석 「세션 소유자」.
 _owners: dict[tuple[str, str], str] = {}
-# 은퇴한 _key → 은퇴 시각. 늦게 도착한 옛 세션의 훅을 버리는 데만 쓴다.
-_retired: dict[str, float] = {}
+# 은퇴한 _key → {"at": 은퇴 시각(초), "ts": 같은 순간의 훅 시계(ns), "reason": 사유, "ent": 지운 엔트리}.
+# 늦게 도착한 옛 세션의 훅을 버리고, Codex 대화가 계속될 때 되살리는 데 쓴다.
+_retired: dict[str, dict] = {}
 RETIRED_TTL = 3600.0
 
 # 상태가 훅 요청 밖에서 바뀔 때(화면 감지·중단·입력 해제·TTL·은퇴) 알릴 곳.
@@ -136,11 +137,17 @@ def _drop_owner_refs(key: str) -> None:
             del _owners[ok]
 
 
-def _retire(key: str, now: Optional[float] = None) -> Optional[dict]:
-    """엔트리를 지우고 이후 이벤트를 무시하게 한다. 지운 엔트리를 반환한다."""
+# 은퇴 사유. 칸을 되돌려 줄 수 있는 것은 `ended`뿐이다 — 나머지는 그 칸이 남의 것이거나 없어졌다.
+ENDED, REPLACED, CLOSED = "ended", "replaced", "closed"
+
+
+def _retire(key: str, now: Optional[float] = None, reason: str = REPLACED, ts: Optional[int] = None) -> Optional[dict]:
+    """엔트리를 지우고 이후 이벤트를 무시하게 한다. 지운 엔트리를 반환한다.
+
+    `ts`: 은퇴시킨 훅의 수신 시각(ns). 서버 처리 시각보다 이르므로, 바로 뒤이어 받은 훅과 앞뒤를 견줄 때 쓴다."""
     now = time.time() if now is None else now
     ent = _state.pop(key, None)
-    _retired[key] = now
+    _retired[key] = {"at": now, "ts": ts if isinstance(ts, int) else int(now * 1e9), "reason": reason, "ent": ent}
     _drop_owner_refs(key)
     if ent is not None:
         _emit(_released(ent), "release")
@@ -148,9 +155,56 @@ def _retire(key: str, now: Optional[float] = None) -> Optional[dict]:
 
 
 def _prune_retired(now: float) -> None:
-    for k, at in list(_retired.items()):
-        if now - at > RETIRED_TTL:
+    for k, gone in list(_retired.items()):
+        if now - gone["at"] > RETIRED_TTL:
             del _retired[k]
+
+
+# 끝난 대화가 실제로 계속된다는 뜻인 이벤트. post·stop·subagent_stop은 끝나기 전 작업의 뒤늦은 마무리일 수 있다.
+_REVIVE_EVENTS = frozenset({"prompt", "user_prompt_submit", "pre", "permission", "permission_request", "subagent_start"})
+
+
+def _revive_codex(key: str, event: str, ts: Optional[int], session: Optional[str], host: str) -> None:
+    """은퇴한 Codex 대화에 새 작업이 시작됐으면 엔트리를 되돌린다.
+
+    Codex는 대화를 계속하면서도 같은 session_id로 SessionEnd를 보낸다(0.180.0 실측: 기록 파일이 새로 나뉠 때).
+    Claude와 달리 되살리는 SessionStart 훅이 등록돼 있지 않아, 종료보다 **나중에** 받은 새 작업 신호로 판단한다.
+    시각이 없는 옛 훅은 앞뒤를 알 수 없어 그대로 무시한다."""
+    gone = _retired.get(key)
+    if gone is None or event not in _REVIVE_EVENTS or not isinstance(ts, int) or ts <= gone["ts"]:
+        return
+    owner = _owner_entry(session, host)
+    if owner is not None:
+        return   # 그 칸은 이미 다른 대화의 것이다. 은퇴 기록은 남겨 두어 다음 신호가 다시 시도한다.
+    del _retired[key]
+    ent = gone["ent"]
+    if ent is None or gone["reason"] == CLOSED:
+        return   # 이어받을 것이 없다 — 본체 이벤트가 새 엔트리를 만든다.
+    # 어느 칸인지는 이번 이벤트의 판정만 믿는다(끝난 사이 칸이 바뀌었을 수 있다).
+    if ent.get("tmux_session") != session:
+        ent.pop("_tmux_uid", None)
+        ent["tmux_session"] = session
+    ent["tool"] = None
+    _set_status(ent, IDLE)
+    _clear_prompt(ent)
+    ent.pop("badge", None)
+    _state[key] = ent
+    logger.info("agent %s: 종료 뒤 %s — 대화를 되살림(%s)", key[:8], event, gone["reason"])
+
+
+def bound_session(sid: Optional[str], host: str = LOCAL_HOST) -> Optional[str]:
+    """이 대화가 마지막으로 연결됐던 tmux 세션. 종료된 대화면 그 칸을 다른 대화가 차지하지 않았을 때만 준다."""
+    if not sid:
+        return None
+    key = _key(sid, host)
+    ent = _state.get(key)
+    if ent is not None:
+        return ent.get("tmux_session")
+    gone = _retired.get(key)
+    if gone is None or gone["reason"] != ENDED or gone["ent"] is None:
+        return None
+    name = gone["ent"].get("tmux_session")
+    return name if _owner_entry(name, host) is None else None
 
 
 def _owner_entry(name: Optional[str], host: str = LOCAL_HOST) -> Optional[dict]:
@@ -735,12 +789,14 @@ def on_event(event: str, payload: dict, session: Optional[str] = None,
     key = _key(sid, host)
     if event not in _HOOK_EVENTS:
         return _state.get(key)   # 알 수 없는 이벤트 — 상태를 건드리지 않는다.
-    prev = _state.get(key)
     sub = payload.get("agent_id")
     if sub is not None and not subagents.valid_id(sub):
         return None
     if sub and event not in {"pre", "post", "post_failure", "permission", "permission_request", "subagent_start", "subagent_stop", "stop_failure"}:
         return None
+    if agent == "codex" and key in _retired:
+        _revive_codex(key, event, ts, session, host)
+    prev = _state.get(key)
     if (sub or event in subagents.LIFECYCLE) and prev is None:
         return None  # A child cannot claim a missing/released parent's pane.
     if (not sub and event not in subagents.LIFECYCLE and isinstance(ts, int) and prev is not None and isinstance(prev.get("_ts"), int)
@@ -774,7 +830,7 @@ def on_event(event: str, payload: dict, session: Optional[str] = None,
         ent = _state.get(key)
         if ent is None:
             return None
-        _retire(key)
+        _retire(key, reason=ENDED, ts=ts)
         return _released(ent)
 
     if event == "session_start" and payload.get("source") == "compact":
@@ -1246,12 +1302,12 @@ def reconcile_sessions(live: list[tuple[str, str]], host: str = LOCAL_HOST) -> i
             continue
         uid = ent.get("_tmux_uid") or uid_of.get(name) or before.get(name)
         if uid is None:
-            _retire(key, now)
+            _retire(key, now, reason=CLOSED)
             changed += 1
             continue
         ent["_tmux_uid"] = uid
         if uid not in name_of:
-            _retire(key, now)
+            _retire(key, now, reason=CLOSED)
             changed += 1
             continue
         new = name_of[uid]
@@ -1263,6 +1319,18 @@ def reconcile_sessions(live: list[tuple[str, str]], host: str = LOCAL_HOST) -> i
             # 화면은 엔트리를 host+session_id로 들고 있어서, 새 이름을 단 같은 엔트리가 옛 것을 대신한다.
             _emit(ent, "rename")
             changed += 1
+    # 종료된 대화가 기억하는 칸도 이름 변경을 따라가고, 닫힌 칸은 잊는다 — 이름을 물려받은 새 세션에 붙지 않게.
+    for gone in _retired.values():
+        ent = gone["ent"]
+        if gone["reason"] != ENDED or ent is None or ent.get("host", LOCAL_HOST) != host or not ent.get("tmux_session"):
+            continue
+        name = ent["tmux_session"]
+        uid = ent.get("_tmux_uid") or uid_of.get(name) or before.get(name)
+        if uid is None or uid not in name_of:
+            gone["reason"] = CLOSED
+            continue
+        ent["_tmux_uid"] = uid
+        ent["tmux_session"] = name_of[uid]
     return changed
 
 
