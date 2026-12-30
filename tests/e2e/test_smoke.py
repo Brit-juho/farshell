@@ -281,28 +281,43 @@ CONTEXTS_PER_BROWSER = 10
 
 
 class _BrowserPool:
-    """N개 컨텍스트마다 프로세스를 갈아 끼우는 얇은 래퍼."""
+    """N개 컨텍스트마다 프로세스를 갈아 끼우는 얇은 래퍼.
+
+    갈아 끼울 때 옛 프로세스에 열린 컨텍스트가 남아 있으면 바로 닫지 않는다 — `page`를 쥔 채 폰 컨텍스트를 하나 더
+    여는 시험이 한도에 걸리면 자기 `page`가 도중에 닫혔다(TargetClosedError, 시험 개수에 따라 걸리는 시험이 달라진다)."""
 
     def __init__(self, pw):
         self._pw = pw
         self._b = None
+        self._old = []   # 한도를 채웠지만 아직 쓰는 컨텍스트가 있는 프로세스
         self._used = 0
 
     def new_context(self, **kw):
         if self._b is None or self._used >= CONTEXTS_PER_BROWSER:
-            self._close()
+            if self._b is not None:
+                self._old.append(self._b)
+                self._b = None
+            busy = [b for b in self._old if b.contexts]
+            for b in self._old:
+                if b not in busy:
+                    self._quit(b)
+            self._old = busy
             self._b = self._pw.chromium.launch()
             self._used = 0
         self._used += 1
         return self._b.new_context(**kw)
 
+    @staticmethod
+    def _quit(b):
+        try:
+            b.close()
+        except Exception:  # 이미 죽었을 수 있다 — 정리 실패가 결과를 덮으면 안 된다
+            pass
+
     def _close(self):
-        if self._b is not None:
-            try:
-                self._b.close()
-            except Exception:  # 이미 죽었을 수 있다 — 정리 실패가 결과를 덮으면 안 된다
-                pass
-            self._b = None
+        for b in [*self._old, *([self._b] if self._b is not None else [])]:
+            self._quit(b)
+        self._old, self._b = [], None
 
 
 @pytest.fixture(scope="session")
@@ -3850,9 +3865,11 @@ def test_에이전트_묶음_재시작은_목록을_보여_주고_못_하는_세
         pytest.skip("격리 서버에서만 tmux 소켓을 직접 만진다")
     fake = tmp_path / "bin" / "claude"
     fake.parent.mkdir()
-    fake.symlink_to("/bin/sleep")   # 복사본은 macOS 서명 검사로 죽는다 — 링크로 띄우면 프로세스 이름이 claude가 된다
+    # 복사본은 macOS 서명 검사로 죽는다 — 링크로 띄우면 프로세스 이름이 claude가 된다. `/bin/sleep`은 쓰지 않는다:
+    # Ubuntu 26.04(uutils)의 sleep은 다른 이름으로 부르면 바로 끝나 세션이 사라진다. bash는 내장 read로 입력을 기다린다.
+    fake.symlink_to("/bin/bash")
     sock = _tmux_socket(int(base.rsplit(":", 1)[1]))
-    subprocess.run(["tmux", "-L", sock, "new-session", "-d", "-s", "fua-batch", str(fake), "600"], check=True)
+    subprocess.run(["tmux", "-L", sock, "new-session", "-d", "-s", "fua-batch", str(fake), "-c", "read _"], check=True)
     try:
         page.locator("#vt-activitybar .vt-act-mcp").click()
         page.wait_for_selector("#vt-mcp .vt-agent-config .vt-ac-footer", timeout=30000)
