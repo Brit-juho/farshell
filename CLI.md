@@ -94,6 +94,8 @@ fsh setup-keybind [key] [action]  # register a tmux popup keybinding (default: p
 fsh shell-init zsh     # print the shell init snippet (add the printed snippet to ~/.zshrc)
 ```
 
+`fsh status` groups details into Server, Remote access, Security and Local, with items to review at the top. Status uses words and color; pipes, `TERM=dumb` and a set `NO_COLOR` omit color.
+
 > **Supported OS**: macOS / Linux (X11) / WSL2 (behaves as Linux). Native Windows is not supported.
 
 **single tmux server principle:** the fsh CLI, server, Voice Daemon, and hooks all use the `-L fsh` isolated socket. The Voice Daemon can override it via the `VT_TMUX_SOCKET` environment variable. This is kept separate from the user's own `tmux ls`.

@@ -5743,9 +5743,95 @@ if (-not \$env:TMUX -and -not \$env:INSIDE_EMACS) {
 EOF
 }
 
-# ngrok 상태 — fsh가 관리하지 않는 외부 터널이지만, 공개 입구가 그것 하나뿐일 때
+# ── fsh status 화면 ─────────────────────────────────────────────────────────────
+# 구성: 머리줄(버전) → 「확인 필요」(문제가 있을 때만) → 서버 / 외부 접속 / 보안 / 로컬.
+# 상태는 기호가 아니라 단어로 쓰고(정상·중지·주의), 터미널일 때만 색을 입힌다 — 파이프·NO_COLOR·
+# TERM=dumb 이면 색 없이 같은 글자만 나온다. 줄 맞춤은 한글을 두 칸으로 센다(번역 문구 안에 공백을
+# 넣어 맞추던 옛 방식은 영어 화면에서 어긋났다).
+# 화면 전체를 _UI_BUF 에 모았다가 마지막에 찍는다 — 「확인 필요」를 맨 위에 두려면 모든 항목을 먼저 봐야 한다.
+
+_ui_init() {
+  _UC_OK="" _UC_WARN="" _UC_BAD="" _UC_DIM="" _UC_B="" _UC_R=""
+  if [ -t 1 ] && [ -z "${NO_COLOR+x}" ] && [ "${TERM:-dumb}" != "dumb" ]; then
+    _UC_OK=$'\033[32m' _UC_WARN=$'\033[33m' _UC_BAD=$'\033[31m'
+    _UC_DIM=$'\033[2m' _UC_B=$'\033[1m' _UC_R=$'\033[0m'
+  fi
+  _UI_BUF="" _UI_ATTN="" _UI_NATTN=0 _UI_WORST=off
+  # 라벨 칸 너비(화면 칸 수). 가장 긴 라벨 + 2.
+  if vt_is_en; then _UI_LW=20; else _UI_LW=13; fi
+}
+
+# 화면 칸 수 → _UW. ASCII는 1칸, 그 밖(한글 등 UTF-8 3바이트 글자)은 2칸으로 센다.
+# 바이트 단위로 세야 해서 C 로캘에서 계산한다(local LC_ALL 은 함수가 끝나면 돌아온다).
+_ui_width() {
+  local LC_ALL=C
+  local s="$1" a
+  a="${s//[^ -~]/}"
+  _UW=$(( ${#a} + (${#s} - ${#a}) / 3 * 2 ))
+}
+
+# 상태 단어에 색: $1 = ok|warn|bad|off, $2 = 글자 → _US
+_ui_st() {
+  case "$1" in
+    ok)   _US="${_UC_OK}$2${_UC_R}" ;;
+    warn) _US="${_UC_WARN}$2${_UC_R}" ;;
+    bad)  _US="${_UC_BAD}$2${_UC_R}" ;;
+    *)    _US="${_UC_DIM}$2${_UC_R}" ;;
+  esac
+}
+
+_ui_sec() { _UI_BUF+=$'\n'"  ${_UC_B}$1${_UC_R}"$'\n'; }
+
+# 한 줄: $1 라벨, $2 값(색 포함 가능)
+_ui_row() {
+  local pad sp
+  _ui_width "$1"
+  pad=$(( _UI_LW - _UW )); [ "$pad" -lt 2 ] && pad=2
+  printf -v sp '%*s' "$pad" ''
+  _UI_BUF+="    $1$sp$2"$'\n'
+}
+
+# 상태 단어로 시작하는 줄: $1 라벨, $2 level, $3 상태 단어, $4 덧붙일 설명(흐리게, 없어도 됨)
+_ui_srow() {
+  _ui_st "$2" "$3"
+  local v="$_US"
+  [ -n "${4:-}" ] && v="$v  ${_UC_DIM}$4${_UC_R}"
+  _ui_row "$1" "$v"
+}
+
+# 값 칸에 맞춘 덧붙임 줄(흐리게)
+_ui_more() {
+  local sp
+  printf -v sp '%*s' $(( _UI_LW + 4 )) ''
+  _UI_BUF+="$sp${_UC_DIM}$1${_UC_R}"$'\n'
+}
+
+# 「확인 필요」 항목: $1 = bad|warn|info, $2 = 문장(무엇이 문제인지 + 어떻게 할지)
+_ui_attn() {
+  local word lvl="$1"
+  case "$1" in
+    bad)  word="$(_t '문제')" ;;
+    warn) word="$(_t '주의')" ;;
+    *)    word="$(_t '안내')"; lvl=off ;;
+  esac
+  _ui_st "$lvl" "$word"
+  local pad sp
+  _ui_width "$word"
+  if vt_is_en; then pad=$(( 9 - _UW )); else pad=$(( 6 - _UW )); fi
+  [ "$pad" -lt 2 ] && pad=2
+  printf -v sp '%*s' "$pad" ''
+  _UI_ATTN+="    $_US$sp$2"$'\n'
+  _UI_NATTN=$(( _UI_NATTN + 1 ))
+  case "$1:$_UI_WORST" in
+    bad:*) _UI_WORST=bad ;;
+    warn:off) _UI_WORST=warn ;;
+  esac
+}
+
+# ngrok — fsh가 관리하지 않는 외부 터널이지만, 공개 입구가 그것 하나뿐일 때
 # status 화면이 "외부 접속 경로 없음"처럼 읽히는 걸 막는다(2026-09-17).
-# 감지되지 않으면 줄 자체를 출력하지 않는다 — ngrok을 안 쓰는 사람 화면은 그대로다.
+# 감지되지 않으면 rc=1 — ngrok을 안 쓰는 사람 화면에는 줄이 생기지 않는다.
+# stdout = "<level>\t<값>"
 _ngrok_status() {
   local url
   if url="$(_ngrok_public_url "$VT_PORT")"; then
@@ -5753,251 +5839,359 @@ _ngrok_status() {
     # 띄운 것이므로 "fsh가 관리하지 않음"을 붙인다 — fsh stop이 안 끄는 걸
     # 버그로 읽지 않게 하는 유일한 단서다.
     if [ "$(_tunnel_provider)" = "ngrok" ]; then
-      echo "✓ $url → :$VT_PORT"
+      printf 'ok\t%s → :%s\n' "$url" "$VT_PORT"
     else
-      echo "✓ $url → :$VT_PORT  ($(_t 'fsh가 관리하지 않음'))"
+      printf 'ok\t%s → :%s  (%s)\n' "$url" "$VT_PORT" "$(_t 'fsh가 관리하지 않음')"
     fi
     return 0
   fi
   # 프로세스는 있는데 에이전트 API가 안 열린 경우 — "없음"이라고 말하면 안 된다.
   if pgrep -f "ngrok .*http" >/dev/null 2>&1; then
-    echo "⚠ $(_t '실행 중 (URL 확인 불가 — ngrok 에이전트 API 무응답)')"
+    printf 'warn\t%s\n' "$(_t '실행 중 (URL 확인 불가 — ngrok 에이전트 API 무응답)')"
     return 0
   fi
   return 1
 }
-# `fsh status`의 "접속 보안" 블록 — 외부에서 이 서버에 누가, 어떻게 들어올 수 있는지.
-# 특정 사용자의 값이 아니라 설정에서 읽은 값만 보여준다. 접속 범위가 열려 있는데 인증이
-# 없으면 그 자체를 경고한다(공개 주소 = 인증 없는 원격 셸).
+
+# 보안 — 외부에서 이 서버에 누가, 어떻게 들어올 수 있는지. 설정에서 읽은 값만 보여준다.
+# 접속 범위가 열려 있는데 인증이 없으면 그 자체를 문제로 올린다(공개 주소 = 인증 없는 원격 셸).
 _status_security_block() {
-  local mode spec_note="" auth_json protected="false" auth_kind="" otp_state ndev
-  mode="$(_current_network_mode)"
-  [ -n "${VT_ACCESS_SPEC:-}" ] && spec_note=" · $(_t '허용 목록(VT_ACCESS_SPEC): {spec}' spec="$VT_ACCESS_SPEC")"
-
-  local mode_desc
-  case "$mode" in
-    all)       mode_desc="all — $(_t '인터넷 어디서나 도달 가능 (인증으로 보호)')" ;;
-    tailscale) mode_desc="tailscale — $(_t '같은 tailnet에서만')" ;;
-    lan)       mode_desc="lan — $(_t '같은 네트워크에서만')" ;;
-    localhost) mode_desc="localhost — $(_t '이 맥에서만')" ;;
-    *)         mode_desc="$mode" ;;
-  esac
-
-  # 외부 주소: 명명 터널(도메인 고정)인지, 익명 터널(재시작하면 바뀜)인지
-  local entry; entry="$(_t '없음')"
-  if [ "$mode" = "all" ]; then
-    local ext
-    ext="$(_mode_access_url all 2>/dev/null)"
-    if [ -n "$ext" ]; then
-      if [ -n "${VT_TUNNEL_NAME:-}" ] && [ -n "${VT_TUNNEL_HOSTNAME:-}" ]; then
-        entry="$ext ($(_t '고정 도메인'))"
-      elif [ "$(_tunnel_provider)" = "ngrok" ] && [ -n "${VT_NGROK_DOMAIN:-}" ]; then
-        entry="$ext ($(_t '고정 도메인'))"
-      else
-        entry="$ext ($(_t '익명 터널 — 터널을 다시 띄우면 주소가 바뀜'))"
-      fi
-    else
-      entry="$(_t '터널이 실행 중이 아님')"
-    fi
-  fi
+  local mode="$1" auth_json protected="unknown" auth_kind="" otp_json ndev
 
   auth_json="$(cd "$VT_DIR/server" && "$VT_PYTHON" -m auth status 2>/dev/null)"
-  case "$auth_json" in *'"protected": true'*) protected="true" ;; esac
+  case "$auth_json" in
+    *'"protected": true'*) protected="true" ;;
+    *'"protected": false'*) protected="false" ;;
+  esac
   [ -n "${VT_AUTH_PASSWORD_HASH:-}" ] && auth_kind="$(_t '비밀번호')"
   [ -n "${VT_AUTH_TOKEN:-}" ] && auth_kind="${auth_kind:+$auth_kind + }$(_t '기계 토큰')"
-
-  otp_state="$(cd "$VT_DIR/server" && "$VT_PYTHON" -m auth otp-status 2>/dev/null)"
-  case "$otp_state" in
-    *'"enabled": true'*)  otp_state="✓ $(_t '켜짐 (새 기기 등록 시 OTP 요구)')" ;;
-    *)                    otp_state="✗ $(_t '꺼짐 — 비밀번호만으로 새 기기 등록 가능 (fsh otp setup)')" ;;
-  esac
+  otp_json="$(cd "$VT_DIR/server" && "$VT_PYTHON" -m auth otp-status 2>/dev/null)"
   ndev="$(cd "$VT_DIR/server" && "$VT_PYTHON" -m auth device-list 2>/dev/null | "$VT_PYTHON" -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)"
 
-  echo "  $(_t '접속 보안:')"
-  echo "    $(_t '접근 범위:  ')${mode_desc}${spec_note}"
-  echo "    $(_t '외부 주소:  ')$entry"
+  _ui_sec "$(_t '보안')"
   if [ "$protected" = "true" ]; then
-    echo "    $(_t '인증:       ')✓ ${auth_kind:-$(_t '설정됨')}"
+    _ui_srow "$(_t '인증')" ok "${auth_kind:-$(_t '설정됨')}"
+  elif [ "$protected" = "unknown" ]; then
+    _ui_srow "$(_t '인증')" warn "$(_t '확인 불가')"
+    _ui_attn warn "$(_t '인증 상태를 확인하지 못했습니다 — fsh doctor')"
+  elif [ "$mode" = "all" ]; then
+    _ui_srow "$(_t '인증')" bad "$(_t '없음')"
+    _ui_attn bad "$(_t "공개 접속인데 인증이 없습니다 — URL을 아는 누구나 이 맥에서 명령을 실행할 수 있습니다. 'fsh password'로 설정하세요.")"
   else
-    echo "    $(_t '인증:       ')✗ $(_t '없음')"
+    _ui_srow "$(_t '인증')" warn "$(_t '없음')" "(fsh password)"
   fi
-  echo "    $(_t 'OTP:        ')$otp_state"
-  local _sk; _sk="$(_sock_status_line 2>/dev/null)"
-  [ -n "$_sk" ] && echo "    $(_t '소켓:       ')${_sk#*$'\t'}"
-  echo "    $(_t '등록 기기:  ')$(_t '{n}개 (fsh device list)' n="${ndev:-?}")"
-  if [ "$mode" = "all" ] && [ "$protected" != "true" ]; then
-    echo "    ⚠ $(_t "공개 접속인데 인증이 없습니다 — URL을 아는 누구나 이 맥에서 명령을 실행할 수 있습니다. 'fsh password'로 설정하세요.")"
+
+  case "$otp_json" in
+    *'"enabled": true'*)
+      _ui_srow "OTP" ok "$(_t '켜짐')" "$(_t '새 기기 등록 때 OTP를 묻습니다')" ;;
+    *'"enabled": false'*)
+      if [ "$mode" = "all" ]; then
+        _ui_srow "OTP" warn "$(_t '꺼짐')"
+        _ui_attn warn "$(_t 'OTP가 꺼져 있어 비밀번호만으로 새 기기를 등록할 수 있습니다 — fsh otp setup')"
+      else
+        _ui_srow "OTP" off "$(_t '꺼짐')" "(fsh otp setup)"
+      fi ;;
+    *)
+      _ui_srow "OTP" warn "$(_t '확인 불가')"
+      _ui_attn warn "$(_t 'OTP 상태를 확인하지 못했습니다 — fsh doctor')" ;;
+  esac
+
+  local _sk _lvl _msg
+  if _sk="$(_sock_status_line 2>/dev/null)" && [ -n "$_sk" ]; then
+    _lvl="${_sk%%$'\t'*}"; _msg="${_sk#*$'\t'}"
+    case "$_lvl" in
+      ok)   _ui_srow "$(_t '소켓')" ok "$(_t '정상')"
+            _ui_more "$_msg" ;;
+      fail) _ui_srow "$(_t '소켓')" bad "$(_t '실패')" "$_msg"
+            _ui_attn bad "$(_t 'CLI 소켓: {msg}' msg="$_msg")" ;;
+      *)    _ui_srow "$(_t '소켓')" warn "$(_t '주의')" "$_msg"
+            _ui_attn warn "$(_t 'CLI 소켓: {msg}' msg="$_msg")" ;;
+    esac
+  else
+    _ui_srow "$(_t '소켓')" warn "$(_t '확인 불가')"
+    _ui_attn warn "$(_t 'CLI 소켓 상태를 확인하지 못했습니다 — fsh doctor')"
   fi
+  _ui_row "$(_t '등록 기기')" "$(_t '기기 {n}개' n="${ndev:-?}")  ${_UC_DIM}(fsh device list)${_UC_R}"
+  [ -n "$ndev" ] || _ui_attn warn "$(_t '등록 기기 목록을 확인하지 못했습니다 — fsh device list')"
+}
+
+# 터널의 「연결」 줄 — cloudflared 프로세스가 떠 있어도 Cloudflare와 끊겨 있을 수 있다.
+# 끊겼으면 원인과 할 일을 「확인 필요」에 올린다. 상태를 모르면(옛 터널 등) 줄을 만들지 않는다.
+_status_tunnel_link() {
+  local sum ready down word note
+  sum="$(_tunnel_link_summary)"
+  ready="$(printf '%s\n' "$sum" | sed -n 's/^READY //p' | head -1)"
+  down="$(printf '%s\n' "$sum" | sed -n 's/^DOWN //p' | head -1)"
+  case "$ready" in
+    ''|unknown) return 0 ;;
+    0) ;;
+    *) _ui_srow "$(_t '연결')" ok "$(_t 'Cloudflare에 연결됨 ({n})' n="$ready")"; return 0 ;;
+  esac
+  if [ -n "$down" ]; then
+    word="$(_t 'Cloudflare와 끊김 ({m}분째)' m="$((down / 60))")"
+  else
+    word="$(_t 'Cloudflare와 끊김')"
+  fi
+  if printf '%s\n' "$sum" | grep -qx 'NAMED_MISSING'; then
+    note="$(_t '명명 터널이 Cloudflare 계정에 없습니다 — fsh tunnel setup 으로 다시 만드세요')"
+  elif printf '%s\n' "$sum" | grep -qx 'WAIT network_down'; then
+    note="$(_t '인터넷이 연결되지 않아 자동 재시작을 미루는 중')"
+  elif printf '%s\n' "$sum" | grep -qx 'WAIT backoff'; then
+    note="$(_t '직전 자동 재시작 뒤 잠시 기다리는 중')"
+  else
+    note="$(_t '바로 고치려면 fsh tunnel restart (익명 터널은 주소가 바뀝니다)')"
+  fi
+  _ui_srow "$(_t '연결')" bad "$word"
+  _ui_attn bad "$word — $note"
 }
 
 cmd_status() {
-  echo ""
-  echo "  📊 fsh status"
-  echo ""
+  _ui_init
+
   if _vt_legacy_pid_dir_ok && [ -f "$_VT_LEGACY_RUN/vt-pids/server.pid" ] \
       && kill -0 "$(cat "$_VT_LEGACY_RUN/vt-pids/server.pid" 2>/dev/null)" 2>/dev/null; then
-    echo "  ⚠ $(_t '업그레이드 전 서버가 옛 위치({old})로 돌고 있습니다 — fsh restart 를 한 번 실행하세요' old="$_VT_LEGACY_RUN")"
-    echo ""
+    _ui_attn warn "$(_t '업그레이드 전 서버가 옛 위치({old})로 돌고 있습니다 — fsh restart 를 한 번 실행하세요' old="$_VT_LEGACY_RUN")"
+  fi
+  # 이 창이 낡은 export를 들고 있었다는 사실 자체가 정보다 — 조용히 고치면
+  # "왜 내가 export한 값이 안 먹지"를 아무도 설명해 주지 못한다.
+  if [ -n "${VT_ENV_BOUNDARY_FIXED:-}" ]; then
+    _ui_attn warn "$(_t '낡은 환경변수를 설정 파일 값으로 바로잡음: {vars}' vars="$VT_ENV_BOUNDARY_FIXED") $(_t '(이 창이 예전 값을 들고 있습니다. 창을 새로 여는 게 좋습니다)')"
   fi
 
-  local server_status; server_status="✗ $(_t '중지')"
-  local tunnel_status; tunnel_status="✗ $(_t '중지')"
-  local ts_status; ts_status="✗ $(_t '미설치')"
-  local voice_status; voice_status="✗ $(_t '중지')"
-  local clip_status; clip_status="✗ $(_t '중지')"
-  local watchdog_status; watchdog_status="✗ $(_t '중지')"
-  local tunnel_link="" tunnel_link_note=""
-  local tmux_status; tmux_status="✗ $(_t '없음')"
-
-  local _health="" _ready=""
-  if _port_in_use $VT_PORT; then
-    server_status="✓ $(_t '실행 중 (port {port})' port="$VT_PORT")"
+  # ── 서버 ──
+  _ui_sec "$(_t '서버')"
+  local _health="" _ready="" server_up=0
+  if _port_in_use "$VT_PORT"; then
+    server_up=1
     # 포트가 열려 있다는 것만으로는 부족하다 — 실제로 일을 받는지(/api/health/ready) 본다.
     _health="$(_server_health_summary 3)"
     _ready="$(printf '%s\n' "$_health" | sed -n 's/^READY //p' | head -1)"
     case "$_ready" in
-      ok|"") ;;
-      degraded) server_status="⚠ $(_t '실행 중이지만 일부 작업이 막혀 있음 (port {port})' port="$VT_PORT")" ;;
-      stopped) ;;
-      *) server_status="✗ $(_t '포트는 열려 있지만 응답하지 않음 ({state}) — fsh restart' state="$_ready")" ;;
+      ok)
+        _ui_srow "$(_t '상태')" ok "$(_t '정상')" "(port $VT_PORT)" ;;
+      ""|stopped)
+        _ui_srow "$(_t '상태')" warn "$(_t '확인 불가')" "(port $VT_PORT)"
+        _ui_attn warn "$(_t '포트는 열려 있지만 FarShell 서버 상태를 확인하지 못했습니다 — fsh doctor')" ;;
+      degraded)
+        _ui_srow "$(_t '상태')" warn "$(_t '일부 작업이 막혀 있음')" "(port $VT_PORT)"
+        _ui_attn warn "$(_t '서버가 일부 작업을 처리하지 못하고 있습니다 — 아래 「서버」의 내용을 보고, 계속되면 fsh restart')" ;;
+      *)
+        _ui_srow "$(_t '상태')" bad "$(_t '응답 없음')" "(port $VT_PORT, $_ready)"
+        _ui_attn bad "$(_t '서버 포트는 열려 있지만 응답하지 않습니다 — fsh restart')" ;;
     esac
+  else
+    _ui_srow "$(_t '상태')" bad "$(_t '중지')" "(port $VT_PORT)"
+    _ui_attn bad "$(_t '서버가 꺼져 있습니다 — fsh start')"
+    _health="$(_server_health_summary 1)"
   fi
   local stale_warn
   stale_warn="$(_stale_server_warning)"
+  if [ -n "$stale_warn" ]; then
+    _ui_more "$stale_warn"
+    _ui_attn warn "$stale_warn"
+  fi
+  local _l
+  while IFS= read -r _l; do
+    [ -n "$_l" ] && _ui_more "$_l"
+  done <<EOF
+$(printf '%s\n' "$_health" | grep -E '^(PROBLEM|SLOW|LOCK|QUARANTINE|WHY) ' | head -8)
+EOF
 
-  # Phase 8 G1: cloudflared 정밀 표시
-  local tunnel_installed="✗"
-  command -v cloudflared >/dev/null 2>&1 && tunnel_installed="✓"
-  local tunnel_pids
+  local _wd
+  _wd="$(printf '%s\n' "$_health" | sed -n 's/^WATCHDOG //p' | head -1)"
+  case "$_wd" in
+    on*)
+      # "on <mode> <state> restarts=<n>"
+      local _wmode _wstate _wrest
+      read -r _ _wmode _wstate _wrest <<<"$_wd"
+      _wrest="${_wrest#restarts=}"
+      _ui_srow "$(_t '워치독')" ok "$(_t '실행 중')" "$_wmode / $_wstate / $(_t '재시작 {n}회' n="${_wrest:-0}")"
+      _ui_more "$(_t '응답이 없으면 진단을 남기고 자동 재시작')" ;;
+    *)
+      case "$(printf '%s' "${VT_SERVER_WATCHDOG:-1}" | tr 'A-Z' 'a-z')" in
+        0|false|no|off)
+          _ui_srow "$(_t '워치독')" off "$(_t '꺼 둠')" "(VT_SERVER_WATCHDOG=0)" ;;
+        *)
+          _ui_srow "$(_t '워치독')" warn "$(_t '중지')"
+          [ "$server_up" = 1 ] && _ui_attn warn "$(_t '서버 워치독이 멈춰 있어 서버가 멈춰도 저절로 살아나지 않습니다 — fsh restart')" ;;
+      esac ;;
+  esac
+  local _inc
+  _inc="$(printf '%s\n' "$_health" | sed -n 's/^INCIDENTS //p' | head -1)"
+  if [ -n "$_inc" ]; then
+    local _ip="${_inc#* }"
+    _ui_row "$(_t '장애 기록')" "$(_t '{n}건' n="${_inc%% *}")"
+    _ui_more "$(_t '최근: {path}' path="${_ip/#$HOME/~}")"
+  fi
+
+  # ── 외부 접속 ──
+  local mode provider
+  mode="$(_current_network_mode)"
+  provider="$(_tunnel_provider)"
+  _ui_sec "$(_t '외부 접속')"
+  local mode_desc
+  case "$mode" in
+    all)       mode_desc="$(_t '인터넷 어디서나')" ;;
+    tailscale) mode_desc="$(_t '같은 tailnet에서만')" ;;
+    lan)       mode_desc="$(_t '같은 네트워크에서만')" ;;
+    localhost) mode_desc="$(_t '이 맥에서만')" ;;
+    *)         mode_desc="" ;;
+  esac
+  _ui_row "$(_t '접근 범위')" "$mode  ${_UC_DIM}$mode_desc${_UC_R}"
+  [ -n "${VT_ACCESS_SPEC:-}" ] && _ui_row "$(_t '허용 목록')" "$VT_ACCESS_SPEC  ${_UC_DIM}VT_ACCESS_SPEC${_UC_R}"
+
+  local tunnel_pids named=0
   tunnel_pids="$(_main_tunnel_pids)"
-  if [ -n "$tunnel_pids" ]; then
-    local url
-    if [ -n "${VT_TUNNEL_HOSTNAME:-}" ]; then
-      url="https://$VT_TUNNEL_HOSTNAME"
-    else
-      url=$(_quick_tunnel_url_from_log "$TUNNEL_LOG")
+  [ -n "${VT_TUNNEL_NAME:-}" ] && [ -n "${VT_TUNNEL_HOSTNAME:-}" ] && named=1
+
+  # 주소 — 이 서버에 폰·브라우저로 들어오는 곳 하나.
+  local addr
+  addr="$(_mode_access_url "$mode" 2>/dev/null)"
+  if [ -n "$addr" ]; then
+    local fixed=""
+    if [ "$mode" = "all" ] && [ "$provider" != "none" ]; then
+      if [ "$named" = 1 ] || { [ "$provider" = "ngrok" ] && [ -n "${VT_NGROK_DOMAIN:-}" ]; }; then
+        fixed="$(_t '고정 도메인')"
+      else
+        fixed="$(_t '익명 터널이라 터널을 다시 띄우면 주소가 바뀝니다')"
+      fi
     fi
-    tunnel_status="✓ PID $tunnel_pids — $url"
-    if [ "$(_tunnel_provider)" = "cloudflare" ]; then
-      local _tsum _tready _tdown
-      _tsum="$(_tunnel_link_summary)"
-      _tready="$(printf '%s\n' "$_tsum" | sed -n 's/^READY //p' | head -1)"
-      _tdown="$(printf '%s\n' "$_tsum" | sed -n 's/^DOWN //p' | head -1)"
-      case "$_tready" in
-        ''|unknown) ;;
-        0)
-          if [ -n "$_tdown" ]; then
-            tunnel_link="✗ $(_t 'Cloudflare와 끊김 ({m}분째)' m="$((_tdown / 60))")"
-          else
-            tunnel_link="✗ $(_t 'Cloudflare와 끊김')"
-          fi
-          if printf '%s\n' "$_tsum" | grep -qx 'NAMED_MISSING'; then
-            tunnel_link_note="$(_t '명명 터널이 Cloudflare 계정에 없습니다 — fsh tunnel setup 으로 다시 만드세요')"
-          elif printf '%s\n' "$_tsum" | grep -qx 'WAIT network_down'; then
-            tunnel_link_note="$(_t '인터넷이 연결되지 않아 자동 재시작을 미루는 중')"
-          elif printf '%s\n' "$_tsum" | grep -qx 'WAIT backoff'; then
-            tunnel_link_note="$(_t '직전 자동 재시작 뒤 잠시 기다리는 중')"
-          else
-            tunnel_link_note="$(_t '바로 고치려면 fsh tunnel restart (익명 터널은 주소가 바뀝니다)')"
-          fi
-          ;;
-        *) tunnel_link="✓ $(_t 'Cloudflare에 연결됨 ({n})' n="$_tready")" ;;
-      esac
+    _ui_row "$(_t '주소')" "$addr"
+    [ -n "$fixed" ] && _ui_more "$fixed"
+  elif [ "$mode" = "all" ] && [ "$provider" != "none" ]; then
+    _ui_srow "$(_t '주소')" bad "$(_t '없음')" "$(_t '터널이 실행 중이 아님')"
+    if [ "$server_up" = 1 ] && [ "$provider" != "none" ]; then
+      _ui_attn bad "$(_t '공개 터널 주소를 확인하지 못했습니다 — fsh tunnel status')"
+    fi
+  else
+    _ui_srow "$(_t '주소')" off "$(_t '없음')"
+    if [ "$mode" = "tailscale" ]; then
+      _ui_attn warn "$(_t 'Tailscale 접속 주소를 확인하지 못했습니다 — tailscale status')"
     fi
   fi
 
-  # D9: Tailscale 상태 (회사망 등에서 fsh ssh로 접속하는 경로)
+  # 터널 — 제공자가 cloudflare가 아니면, cloudflared가 실제로 떠 있을 때만 보여준다.
+  # 안 쓰는 제공자의 "중지"를 계속 띄우면 화면이 문제처럼 읽힌다.
+  if [ "$provider" = "cloudflare" ] || [ -n "$tunnel_pids" ]; then
+    _ui_row "$(_t '터널 제공자')" "$provider"
+    local tkind
+    if [ "$named" = 1 ]; then tkind="$(_t 'Cloudflare 명명 터널 → {host}' host="$VT_TUNNEL_HOSTNAME")"
+    else tkind="$(_t 'Cloudflare 익명 터널 (trycloudflare.com)')"; fi
+    if ! command -v cloudflared >/dev/null 2>&1; then
+      if [ "$mode" = "all" ] && [ "$provider" = "cloudflare" ]; then
+        _ui_srow "$(_t '공개 터널')" bad "$(_t 'cloudflared 미설치')" "$tkind"
+        _ui_attn bad "$(_t 'cloudflared가 설치돼 있지 않습니다 — fsh doctor')"
+      else
+        _ui_srow "$(_t '공개 터널')" off "$(_t 'cloudflared 미설치')" "$tkind"
+      fi
+    elif [ -n "$tunnel_pids" ]; then
+      _ui_srow "$(_t '공개 터널')" ok "$(_t '실행 중')" "$tkind, PID $tunnel_pids"
+      [ "$provider" = "cloudflare" ] && _status_tunnel_link
+    else
+      _ui_srow "$(_t '공개 터널')" off "$(_t '중지')" "$tkind"
+    fi
+    _registry_prune
+    if [ -s "$TUNNEL_REGISTRY" ]; then
+      local _p _u _lb _first=1
+      while IFS=$'\t' read -r _p _u _lb _; do
+        [ -n "$_p" ] || continue
+        if [ "$_first" = 1 ]; then
+          _ui_row "$(_t '추가 포트')" "$_p  $_u  ${_UC_DIM}${_lb:--}${_UC_R}"; _first=0
+        else
+          _ui_row "" "$_p  $_u  ${_UC_DIM}${_lb:--}${_UC_R}"
+        fi
+      done < "$TUNNEL_REGISTRY"
+    fi
+    if _is_running tunnel-watchdog; then
+      _ui_srow "$(_t '터널 워치독')" ok "$(_t '실행 중')" "$(_t '끊긴 터널 자동 재시작')"
+    elif [ -n "$tunnel_pids" ]; then
+      _ui_srow "$(_t '터널 워치독')" warn "$(_t '중지')"
+      _ui_attn warn "$(_t '터널 워치독이 멈춰 있어 끊긴 터널이 저절로 다시 시작되지 않습니다 — fsh tunnel watchdog')"
+    else
+      _ui_srow "$(_t '터널 워치독')" off "$(_t '중지')"
+    fi
+  else
+    _ui_row "$(_t '공개 터널')" "$provider  ${_UC_DIM}VT_TUNNEL_PROVIDER${_UC_R}"
+  fi
+  local ngrok_line
+  if ngrok_line="$(_ngrok_status)"; then
+    local ngrok_msg="${ngrok_line#*$'\t'}"
+    if [ -n "$addr" ]; then
+      case "$ngrok_msg" in
+        "$addr → :$VT_PORT"*) ngrok_msg="$(_t '실행 중')${ngrok_msg#"$addr → :$VT_PORT"}" ;;
+      esac
+    fi
+    _ui_st "${ngrok_line%%$'\t'*}" "$ngrok_msg"
+    _ui_row "ngrok" "$_US"
+    case "$ngrok_line" in warn*) _ui_attn warn "ngrok: ${ngrok_line#*$'\t'}" ;; esac
+  fi
+  if [ -n "${VT_TUNNEL_HOOK:-}" ]; then
+    _ui_srow "$(_t 'URL 변경 훅')" ok "$(_t '설정됨')" "(fsh tunnel hook)"
+  else
+    _ui_srow "$(_t 'URL 변경 훅')" off "$(_t '미설정')" "(fsh help tunnel-hook)"
+  fi
+  # D9: Tailscale (회사망 등에서 fsh ssh로 접속하는 경로)
   if command -v tailscale >/dev/null 2>&1; then
     local ts_ip
     ts_ip="$(tailscale ip -4 2>/dev/null | head -1)"
     if [ -n "$ts_ip" ]; then
-      ts_status="✓ $ts_ip"
+      _ui_row "Tailscale" "$ts_ip  ${_UC_DIM}($(_t 'SSH 접속 안내: fsh ssh'))${_UC_R}"
     else
-      ts_status="⚠ $(_t "설치됨, 미연결 ('tailscale up' 필요)")"
+      _ui_srow "Tailscale" off "$(_t '연결 안 됨')" "(tailscale up)"
     fi
+  else
+    _ui_srow "Tailscale" off "$(_t '미설치')"
   fi
 
+  # ── 보안 ──
+  _status_security_block "$mode"
+
+  # ── 로컬 ──
+  _ui_sec "$(_t '로컬')"
+  local _names _list _cnt
+  _names="$("${TMUX_BASE[@]}" list-sessions -F '#{session_name}' 2>/dev/null)"
+  if [ -n "$_names" ]; then
+    _cnt="$(printf '%s\n' "$_names" | wc -l | tr -d ' ')"
+    _list="$(printf '%s\n' "$_names" | _session_labels_line "$(_session_alias_map)")"
+    _ui_row "$(_t 'tmux 세션')" "$(_t '세션 {n}개' n="$_cnt")  ${_UC_DIM}$_list${_UC_R}"
+  else
+    _ui_srow "$(_t 'tmux 세션')" off "$(_t '없음')"
+  fi
   if _is_running voice; then
-    voice_status="✓ $(_t '실행 중 (Ctrl+Shift+M)')"
+    _ui_srow "$(_t '음성 데몬')" ok "$(_t '실행 중')" "($(_t '단축키 {key}' key='Ctrl+Shift+M'))"
+  else
+    _ui_srow "$(_t '음성 데몬')" off "$(_t '중지')" "(fsh voice)"
   fi
-
   if _is_running clip; then
-    clip_status="✓ $(_t '실행 중')"
-  fi
-
-  if _is_running tunnel-watchdog; then
-    watchdog_status="✓ $(_t '실행 중 (끊긴 터널 자동 재시작)')"
-  fi
-
-  if "${TMUX_BASE[@]}" list-sessions 2>/dev/null | grep -q .; then
-    tmux_status="✓ $("${TMUX_BASE[@]}" list-sessions -F '#{session_name}' | _session_labels_line "$(_session_alias_map)")"
-  fi
-
-  echo "  $(_t '서버:        ')$server_status"
-  [ -n "$stale_warn" ] && echo "               ⚠ $stale_warn"
-  printf '%s\n' "$_health" | grep -E '^(PROBLEM|SLOW|LOCK|QUARANTINE|WHY) ' | head -8 | while IFS= read -r _l; do
-    echo "               · $_l"
-  done
-  local _wd
-  _wd="$(printf '%s\n' "$_health" | sed -n 's/^WATCHDOG //p' | head -1)"
-  [ -z "$_health" ] && _wd="$(_server_health_summary 1 | sed -n 's/^WATCHDOG //p' | head -1)"
-  case "$_wd" in
-    on*) echo "  $(_t '서버 워치독: ')✓ $(_t '실행 중 — 응답이 없으면 진단을 남기고 자동 재시작') (${_wd#on })" ;;
-    *)   echo "  $(_t '서버 워치독: ')✗ $(_t '중지') (VT_SERVER_WATCHDOG)" ;;
-  esac
-  local _inc
-  _inc="$(printf '%s\n' "$_health" | sed -n 's/^INCIDENTS //p' | head -1)"
-  [ -n "$_inc" ] && echo "               $(_t '최근 장애 기록: ')${_inc#* } ($(_t '{n}건' n="${_inc%% *}"))"
-  # 제공자가 cloudflare가 아니면, cloudflared가 실제로 떠 있을 때만 보여준다.
-  # 안 쓰는 제공자의 "✗ 중지"를 계속 띄우면 화면이 문제처럼 읽힌다.
-  if [ "$(_tunnel_provider)" = "cloudflare" ] || [ -n "$tunnel_pids" ]; then
-  echo "  Cloudflare:"
-  echo "    $(_t '설치:       ')$tunnel_installed"
-  echo "    $(_t '실행:       ')$tunnel_status"
-  if [ -n "$tunnel_link" ]; then
-    echo "    $(_t '연결:       ')$tunnel_link"
-    [ -n "$tunnel_link_note" ] && echo "                $tunnel_link_note"
-  fi
-  if [ -n "${VT_TUNNEL_NAME:-}" ] && [ -n "${VT_TUNNEL_HOSTNAME:-}" ]; then
-    echo "    $(_t '모드:       ')$(_t '명명 (named)') → $VT_TUNNEL_HOSTNAME"
+    _ui_srow "$(_t '클립보드')" ok "$(_t '실행 중')"
   else
-    echo "    $(_t '모드:       ')$(_t '익명 (anonymous, trycloudflare.com)')"
+    _ui_srow "$(_t '클립보드')" off "$(_t '중지')" "(fsh clip)"
   fi
-  _registry_prune
-  if [ -s "$TUNNEL_REGISTRY" ]; then
-    echo "    $(_t '추가 포트:')"
-    awk -F'\t' '{printf "      %-6s %s  (%s)\n", $1, $2, ($3==""?"-":$3)}' "$TUNNEL_REGISTRY"
-  fi
-  fi
-  local ngrok_line
-  if ngrok_line="$(_ngrok_status)"; then
-    echo "  ngrok:       $ngrok_line"
-  fi
-  echo "  $(_t '터널 제공자: ')$(_tunnel_provider)${VT_TUNNEL_PROVIDER:+ (VT_TUNNEL_PROVIDER)}"
-  # 이 창이 낡은 export를 들고 있었다는 사실 자체가 정보다 — 조용히 고치면
-  # "왜 내가 export한 값이 안 먹지"를 아무도 설명해 주지 못한다.
-  if [ -n "${VT_ENV_BOUNDARY_FIXED:-}" ]; then
-    echo "  ⚠ $(_t '낡은 환경변수를 설정 파일 값으로 바로잡음: {vars}' vars="$VT_ENV_BOUNDARY_FIXED")"
-    echo "     $(_t '(이 창이 예전 값을 들고 있습니다. 창을 새로 여는 게 좋습니다)')"
-  fi
-  if [ -n "${VT_TUNNEL_HOOK:-}" ]; then
-    echo "  $(_t 'URL 변경 훅: ')✓ $(_t '설정됨') (fsh tunnel hook)"
-  else
-    echo "  $(_t 'URL 변경 훅: ')✗ $(_t '미설정') (fsh help tunnel-hook)"
-  fi
-  echo "  $(_t '터널 워치독: ')$watchdog_status"
-  _status_security_block
-  local _up _upc _upv
+
+  # ── 머리줄: 버전 + 업데이트 ──
+  local _ver _up _upc _upv _uptxt=""
+  _ver="$(cat "$VT_DIR/VERSION" 2>/dev/null)"
   _up="$(_update_summary || true)"; _upc="${_up%% *}"; _upv="${_up#* }"
   case "$_upc" in
-    available) echo "  $(_t '업데이트:    ')⚠ $(_t '{ver} 사용 가능 → fsh update' ver="$_upv")" ;;
-    latest)    echo "  $(_t '업데이트:    ')✓ $(_t '최신입니다') ($_upv)" ;;
-    off)       echo "  $(_t '업데이트:    ')- $(_t '확인 끔')" ;;
+    available)
+      _ui_st warn "$(_t '{ver} 사용 가능' ver="$_upv")"; _uptxt="  $_US"
+      _ui_attn info "$(_t '새 버전 {ver}이 나왔습니다 — fsh update' ver="$_upv")" ;;
+    latest) _ui_st off "$(_t '최신')"; _uptxt="  $_US" ;;
+    off)    _ui_st off "$(_t '업데이트 확인 끔')"; _uptxt="  $_US" ;;
   esac
-  echo "  Tailscale:   $ts_status  ($(_t '이 맥에 SSH로 붙는 명령 안내: fsh ssh'))"
-  echo "  Voice Daemon: $voice_status"
-  echo "  Clipboard:   $clip_status"
-  echo "  tmux:        $tmux_status"
+
+  echo ""
+  echo "  ${_UC_B}FarShell ${_ver:-?}${_UC_R}$_uptxt"
+  echo ""
+  if [ "$_UI_NATTN" -gt 0 ]; then
+    _ui_st "$_UI_WORST" "$(_t '확인 필요 {n}건' n="$_UI_NATTN")"
+    echo "  $_US"
+    printf '%s' "$_UI_ATTN"
+  else
+    _ui_st ok "$(_t '확인된 문제 없음')"
+    echo "  $_US"
+  fi
+  printf '%s' "$_UI_BUF"
   echo ""
 }
 
