@@ -55,7 +55,7 @@ def directory():
     return private_dir(vt_paths.state_dir().resolve() / "session-catalog")
 
 
-def private_file(path: Path):
+def private_file(path: Path, *, create=True):
     """Create the file 0600 if missing; refuse anything but a private regular file of ours.
 
     An existing file is checked with lstat and never opened here. POSIX locks belong to the process,
@@ -64,19 +64,36 @@ def private_file(path: Path):
     or a long-lived connection). A descriptor is opened only to create the file or to fix a wrong
     mode, both rare. A chmod is skipped when the mode is already right: each one posts an FSEvents
     change, and this runs for the database and each companion on every connection.
+
+    A file another connection is unlinking can still be returned by lstat with a link count of 0 (Linux).
+    It is gone, not unsafe, so look again. SQLite creates and deletes the companions itself: they are
+    checked with create=False, which accepts a missing file and never makes one.
     """
-    try:
-        st = os.lstat(path)
-    except FileNotFoundError:
+    for _ in range(20):
         try:
-            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW, 0o600))
-        except FileExistsError:
-            pass  # created concurrently; checked below like any existing file
-        st = os.lstat(path)
+            st = os.lstat(path)
+        except FileNotFoundError:
+            if not create:
+                return
+            try:
+                os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW, 0o600))
+            except FileExistsError:
+                pass  # created concurrently; checked like any existing file
+            continue
+        if st.st_nlink:
+            break
+        time.sleep(.001)
+    else:
+        raise Refused("unsafe_store", 503)
     if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_nlink != 1:
         raise Refused("unsafe_store", 503)
     if stat.S_IMODE(st.st_mode) != 0o600:
-        fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            if not create:
+                return
+            raise
         try:
             again = os.fstat(fd)
             if (again.st_dev, again.st_ino) != (st.st_dev, st.st_ino) or again.st_nlink != 1:
@@ -400,9 +417,7 @@ def database(*, write=False):
     path = root / "catalog.sqlite3"
     private_file(path)
     for suffix in ("-wal", "-shm", "-journal"):
-        companion = Path(str(path) + suffix)
-        if companion.exists() or companion.is_symlink():
-            private_file(companion)
+        private_file(Path(str(path) + suffix), create=False)
     db = sqlite3.connect(path, timeout=2)
     db.row_factory = sqlite3.Row
     try:

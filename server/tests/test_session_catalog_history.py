@@ -1271,3 +1271,44 @@ def test_bind_conversations_still_records_delegation_edges_after_an_id_match(pri
     worker.Collector.bind_conversations()
     with database() as db:
         assert [tuple(r) for r in db.execute("SELECT parent_id,child_id FROM relations")] == [('a' * 32, 'b' * 32)]
+
+
+@pytest.mark.parametrize('suffix', ['-wal', '-shm', '-journal'])
+def test_companion_deleted_while_checked_is_missing_not_unsafe(private_history, monkeypatch, suffix):
+    """Linux lstat can return a file being unlinked with a link count of 0 (seen in CI as a 503 unsafe_store)."""
+    from session_catalog import db
+    target = str(db.directory() / 'catalog.sqlite3') + suffix
+    real, seen = os.lstat, []
+
+    def lstat(path, *a, **kw):
+        if str(path) == target and not seen:
+            seen.append(1)
+            info = list(real(db.directory() / 'catalog.sqlite3'))
+            info[3] = 0
+            return os.stat_result(info)
+        return real(path, *a, **kw)
+    monkeypatch.setattr(db.os, 'lstat', lstat)
+    db.private_file(Path(target), create=False)
+    assert seen and not os.path.exists(target)   # SQLite owns these files; the check never creates one
+
+
+def test_private_file_still_refuses_links_and_retries_a_vanished_store(private_history, monkeypatch):
+    from session_catalog import db
+    base = db.directory()
+    (base / 'plain').write_text('x')
+    os.link(base / 'plain', base / 'hard')
+    (base / 'soft').symlink_to(base / 'plain')
+    (base / 'dangling').symlink_to(base / 'nowhere')
+    for name in ('hard', 'soft', 'dangling'):
+        for create in (True, False):
+            with pytest.raises(db.Refused):
+                db.private_file(base / name, create=create)
+    real = os.lstat
+
+    def gone(path, *a, **kw):
+        info = list(real(path, *a, **kw))
+        info[3] = 0
+        return os.stat_result(info)
+    monkeypatch.setattr(db.os, 'lstat', gone)
+    with pytest.raises(db.Refused):   # never settles: refuse instead of looping forever
+        db.private_file(base / 'new')
