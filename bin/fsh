@@ -369,6 +369,9 @@ _start_tunnel() {
     # 제어 스트림만 끊김)은 cloudflared 특유의 증상이고, 감지 로직도 그 로그
     # 패턴 전용이다. ngrok에 붙이면 아무것도 감지 못 하면서 데몬만 하나 는다.
     [ "$(_tunnel_provider)" = "cloudflare" ] && _start_tunnel_watchdog
+  elif [ "$(_tunnel_provider)" = "cloudflare" ] && command -v cloudflared >/dev/null 2>&1; then
+    # 인터넷이 아직 없을 때(부팅 직후 등) 첫 시작이 실패해도 워치독이 이어서 다시 시도한다(2026-12-31).
+    _start_tunnel_watchdog
   fi
   return $rc
 }
@@ -523,7 +526,7 @@ _start_tunnel_impl() {
   # 명명 터널(tunnel run) 또는 VT_PORT를 향한 익명 터널만 센다.
   local existing_pids=""
   if command -v pgrep >/dev/null 2>&1; then
-    existing_pids="$(pgrep -f "^([^ ]*/)?cloudflared[[:space:]].*tunnel run" 2>/dev/null || true)"
+    existing_pids="$(_named_tunnel_pids)"
     existing_pids="$existing_pids $(pgrep -f "^([^ ]*/)?cloudflared[[:space:]].*--url http://localhost:$VT_PORT\$" 2>/dev/null || true)"
     existing_pids="$(echo "$existing_pids" | tr ' ' '\n' | grep -v '^$' | tr '\n' ' ' | sed 's/ $//')"
   fi
@@ -582,6 +585,11 @@ _start_tunnel_impl() {
     if [ -n "$url" ]; then
       echo "✓ $(_t '터널: {url}' url="$url")"
       return 0
+    fi
+    if ! _is_running tunnel; then
+      # 발급이 실패하면 cloudflared가 바로 끝난다 — 남은 시간을 기다릴 이유가 없다.
+      echo "✗ $(_t '터널 시작 실패 — cloudflared가 종료됨. 로그: {log}' log="$TUNNEL_LOG")"
+      return 1
     fi
     sleep 1
   done
@@ -1174,6 +1182,19 @@ for t in tunnels:
   return 1
 }
 
+# 이 인스턴스의 명명 터널만. 이름을 안 보면 다른 프로젝트의 `cloudflared tunnel run <이름>`까지 메인으로
+# 알고 재시작·종료 때 죽인다(2026-12-31). 주소만 있고 이름이 없으면(밖에서 토큰으로 띄운 터널) 예전처럼
+# 전부 센다. server/tunnel_watchdog.py tunnel_patterns와 같은 기준이다.
+_named_tunnel_pids() {
+  local name="${VT_TUNNEL_NAME:-}" tail=""
+  case "$name" in
+    '') [ -n "${VT_TUNNEL_HOSTNAME:-}" ] || return 0 ;;
+    *[!A-Za-z0-9._-]*) ;;
+    *) tail=" ${name//./\\.}\$" ;;
+  esac
+  pgrep -f "^([^ ]*/)?cloudflared[[:space:]].*tunnel run$tail" 2>/dev/null || true
+}
+
 _main_tunnel_pids() {
   command -v pgrep >/dev/null 2>&1 || return 0
   if [ "$(_tunnel_provider)" = "ngrok" ]; then
@@ -1182,7 +1203,7 @@ _main_tunnel_pids() {
     return 0
   fi
   {
-    pgrep -f "^([^ ]*/)?cloudflared[[:space:]].*tunnel run" 2>/dev/null || true
+    _named_tunnel_pids
     pgrep -f "^([^ ]*/)?cloudflared[[:space:]].*--url http://localhost:$VT_PORT\$" 2>/dev/null || true
   } | grep -v '^$' | tr '\n' ' ' | sed 's/ $//'
 }
@@ -1381,6 +1402,8 @@ _run_tunnel_hook() {
   if [ $rc -eq 0 ]; then
     echo "  ✓ $(_t '훅 실행{out}' out="${out:+: $out}")"
   else
+    # 게시하지 못했으니 기록을 지운다 — 남기면 게시한 것으로 알고 다시 시도하지 않는다(2026-12-31).
+    [ "$event" = "start" ] && rm -f "$stamp"
     echo "  ⚠ $(_t '훅 실패(rc={rc}){out}' rc="$rc" out="${out:+: $out}")"
   fi
   return 0
@@ -5025,8 +5048,11 @@ cmd_tunnel() {
       ;;
     restart)
       echo ""
+      # 실패를 종료 코드로 알린다 — 워치독이 이 값으로 재시도를 정한다(2026-12-31까지는 늘 0이었다).
       _tunnel_restart
+      local rc=$?
       echo ""
+      return $rc
       ;;
     watchdog)
       echo ""
@@ -5073,6 +5099,15 @@ cmd_tunnel() {
     __hook-retry)
       # 내부용 — _spawn_tunnel_hook_retry가 nohup으로 띄운다.
       _tunnel_hook_retry "${2:-}"
+      ;;
+    __publish)
+      # 내부용 — 연결은 됐는데 게시되지 않은 주소를 워치독이 다시 맡긴다. 이미 기다리는 중이면 그대로 둔다.
+      local _purl
+      _purl="$(_main_tunnel_url)"
+      if [ -n "${VT_TUNNEL_HOOK:-}" ] && [ -n "$_purl" ] && ! _is_running tunnel-hook-retry \
+         && [ "$_purl" != "$(cat "$PID_DIR/tunnel-hook-last-url" 2>/dev/null)" ]; then
+        _spawn_tunnel_hook_retry "$_purl"
+      fi
       ;;
     hook)
       echo ""
