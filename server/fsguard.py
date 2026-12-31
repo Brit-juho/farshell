@@ -614,6 +614,29 @@ def _check_tmp(p: Path, root: Path) -> Optional[str]:
     return None
 
 
+def _codex_worktree_root(p: Path) -> Optional[Path]:
+    """기본 Codex 관리 경로의 등록된 작업 트리만, 허용된 원본 저장소에 묶는다."""
+    base = Path.home() / ".codex" / "worktrees"
+    try:
+        # 링크로 바꾼 관리 경로는 예외를 주지 않는다.
+        if base.resolve() != base or not p.is_relative_to(base):
+            return None
+        rel = p.relative_to(base).parts
+        if len(rel) < 2 or any(part.startswith(".") for part in rel[:2]):
+            return None
+        tree = base / rel[0] / rel[1]
+        common = _registered_git_common_dir(tree, require_linked=True)
+        if common.name != ".git":
+            return None
+        primary = resolve_under_roots(str(common.parent), git_meta=True)
+        if _registered_git_common_dir(primary) != common:
+            return None
+        resolve_under_roots(str(common), check_hidden=False, git_meta=True)
+        return tree
+    except (FsDenied, OSError, UnicodeError, ValueError, RuntimeError):
+        return None
+
+
 def resolve_under_roots(raw_path: str, *, check_hidden: bool = True, git_meta: bool = False) -> Path:
     """사용자가 준 경로를 검증해 안전한 절대경로로 바꾼다.
 
@@ -621,7 +644,8 @@ def resolve_under_roots(raw_path: str, *, check_hidden: bool = True, git_meta: b
     check_hidden=False 는 점 디렉토리 규칙만 끈다(경계·거부 목록은 그대로). 내용을 내보내지
     않고 `.git` 디렉토리의 경계 소속만 확인하는 내부 호출(session_context)용이다.
     git_meta=True 는 Git 위치 정보(브랜치·변경량·워크트리 소속)만 읽는 호출용이다 — Claude Code가 만든
-    워크트리(`<저장소>/.claude/worktrees/<이름>`, `_claude_worktree_parts`)의 검증된 `.claude`만 거부에서 뺀다.
+    워크트리의 검증된 `.claude`와 기본 Codex 관리 워크트리의 `.codex`만 거부에서 뺀다.
+    Codex 관리 경로는 허용된 원본 저장소의 Git 등록과 역방향 연결을 확인한다.
     파일 열람·검색 경로는 이 옵션을 쓰지 않으므로 그 안의 파일은 계속 열 수 없다.
     """
     if not raw_path or not raw_path.strip():
@@ -638,10 +662,11 @@ def resolve_under_roots(raw_path: str, *, check_hidden: bool = True, git_meta: b
     except (OSError, RuntimeError) as e:
         raise FsDenied(tr("경로 해석 실패: {error}", error=e)) from e
 
-    match_root = None
+    codex_tree = _codex_worktree_root(p) if git_meta else None
+    match_root = codex_tree
     if any(_is_within(p, root) for root in roots):
         match_root = _matching_root(p, roots)
-    else:
+    elif match_root is None:
         troot = tmp_root()
         if troot is not None and _is_within(p, troot):
             denied = _check_tmp(p, troot)
@@ -652,6 +677,8 @@ def resolve_under_roots(raw_path: str, *, check_hidden: bool = True, git_meta: b
         raise FsDenied(tr("허용된 루트 밖의 경로입니다"))
 
     skip = _claude_worktree_parts(p) if git_meta else frozenset()
+    if codex_tree is not None:
+        skip |= frozenset({len(Path.home().parts)})
     denied = _check_denylist(p, skip)
     if denied:
         raise FsDenied(denied)

@@ -463,3 +463,16 @@ test('서브에이전트 묶음 — 가지 그래프의 칸으로 감싸고 갈�
   assert.strictEqual(root2.querySelectorAll('.vt-rg-after').length, 0);
   assert.ok(!lines(root2.querySelector('.vt-rg-node')).includes('100%'));
 });
+
+
+test('Claude와 Codex 기본 관리 워크트리는 같은 저장소의 아래 가지로 묶인다', async () => {
+  const m = await mod();
+  const repo = '/r/sample';
+  const paths = ['/r/sample/.claude/worktrees/change', '/home/alice/.codex/worktrees/abcd/sample'];
+  const tree = m.buildRepoTree({ rows: paths.map((path, i) => row({ name: ['claude', 'codex'][i],
+    home: home('sample', repo), context: ctx(path, true, repo), branch: i ? null : 'worktree-change' })) });
+  assert.strictEqual(tree.length, 1);
+  assert.strictEqual(tree[0].lanes.length, 2);
+  assert.deepStrictEqual(new Set(tree[0].lanes.map((l) => l.worktree.key)), new Set(paths));
+  assert.ok(tree[0].lanes.every((l) => l.sessions.length === 1));
+});
