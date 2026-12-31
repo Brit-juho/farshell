@@ -34,6 +34,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- A web terminal opened while the server was starting another command could inherit that command's internal pipe and keep the server waiting until the terminal closed (macOS). Terminal processes now start with only their own input and output.
+- The session catalog no longer answers 503 `unsafe_store` when one of SQLite's temporary files is deleted at the moment it is checked.
 - Codex session state and sub-agents no longer disappear for up to an hour in the middle of a conversation. Codex can send its session-end hook and then continue the same conversation; FarShell treated everything after it as late events of a finished session. A new prompt, tool call, approval request or sub-agent start received after the end now brings the conversation back with its pane and sub-agents, even when several Codex sessions share a folder.
 - Codex sessions that share a folder now each show their own state and sub-agents. FarShell matches the conversation name Codex puts in the terminal title with the saved name of the conversation, so it also follows `/new` and `/resume` in the same pane and reconnects after a server restart. A brand-new conversation can stay blank for a few seconds until Codex names it, and conversations with the same name still fall back to the folder rule.
 

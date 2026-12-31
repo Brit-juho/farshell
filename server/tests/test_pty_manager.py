@@ -437,3 +437,25 @@ def test_pause_after_destroy_does_not_reregister(loop):
     mgr.destroy_session("test-gone")
     mgr._update_reader(session)
     assert session._reader_registered is False
+
+
+def test_child_does_not_keep_descriptors_of_the_server(loop):
+    """다른 스레드가 막 만든 파이프(macOS는 만든 뒤에 close-on-exec를 켠다)를 터미널 자식이 물려받으면, 그 파이프의
+    끝을 기다리는 Popen이 터미널이 닫힐 때까지 멈춘다(2026-12-31 실서버: tmux 상태 읽기가 9시간 멈춤)."""
+    import os
+    import select
+    r, w = os.pipe()
+    os.set_inheritable(w, True)
+    mgr = None
+    try:
+        mgr = make_manager_with_session(loop, "test-fds")
+        os.close(w)
+        w = -1
+        ready, _, _ = select.select([r], [], [], 5)
+        assert ready and os.read(r, 1) == b"", "터미널 자식이 서버의 파이프를 쥐고 있다"
+    finally:
+        if mgr is not None:
+            mgr.destroy_session("test-fds")
+        os.close(r)
+        if w != -1:
+            os.close(w)

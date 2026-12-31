@@ -38,6 +38,24 @@ import tmux_paste
 
 logger = logging.getLogger(__name__)
 
+
+def _close_inherited_fds() -> None:
+    """fork한 자식에서 exec 직전에 — 표준 입출력 말고는 모두 닫는다(subprocess의 close_fds와 같은 일).
+    close-on-exec만 믿을 수 없다: macOS에는 pipe2가 없어 다른 스레드의 Popen이 파이프를 만들고 그 표시를 켜기 전에
+    fork가 끼면 자식이 쓰기 쪽을 물려받고, 그 Popen은 이 터미널이 닫힐 때까지 끝을 기다리며 멈춘다."""
+    try:
+        fds = [int(n) for n in os.listdir("/dev/fd")]   # 자식에는 이 스레드뿐이라 목록이 바뀌지 않는다
+    except (OSError, ValueError):
+        os.closerange(3, 4096)
+        return
+    for fd in fds:
+        if fd > 2:
+            try:
+                os.close(fd)
+            except OSError:
+                pass   # 목록을 읽느라 열었던 fd
+
+
 ALLOWED_SHELLS = {"/bin/bash", "/bin/zsh", "/bin/sh", "/bin/fish", "/usr/bin/bash"}
 
 # 클라이언트 터미널(xterm.js)이 PTY query에 자동 응답한 시퀀스를 영구 차단한다.
@@ -250,6 +268,7 @@ class PTYManager:
                 os.chdir(start_dir)
             except OSError:
                 pass  # 시작 디렉토리 접근 불가 시 상속된 cwd 그대로
+            _close_inherited_fds()
             os.execvpe(cmd, cmd_args, child_env)
         else:
             # --- parent process ---
