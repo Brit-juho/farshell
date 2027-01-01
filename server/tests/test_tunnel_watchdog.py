@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -284,6 +285,104 @@ def test_dead_process_after_disconnect_still_restarts():
     w.observe(0, NONE, True, 0)
     w.observe(400, NONE, True, None)
     assert w.decide(400, UP) == tw.Decision("restart", "not_ready")
+
+
+def test_failed_restart_is_retried_until_connected():
+    # 2026-12-31: 새 터널 발급이 실패하면 상태 주소도 실패 문구도 없어 영영 다시 시도하지 않았다
+    w = _watch()
+    w.restarted(0, "tunnel_not_found", ok=False)
+    w.observe(20, NONE, False, None, None)
+    assert w.decide(20, UP) == tw.Decision("wait", "backoff")
+    w.observe(120, NONE, False, None, None)
+    assert w.decide(120, UP) == tw.Decision("restart", "restart_failed")
+    w.restarted(120, "restart_failed", ok=False)
+    assert w.next_allowed == 360
+    w.observe(200, NONE, True, 1, True)  # 늦게라도 연결되면 재시도를 그만둔다
+    assert w.decide(400, UP).action == "none" and w.attempts == 0
+
+
+def test_process_gone_restarts_only_when_it_lasts():
+    w = _watch()
+    w.observe(0, NONE, True, 1, True)
+    w.observe(20, NONE, True, None, False)
+    assert w.decide(20, UP).action == "none"  # 사람이 재시작하는 중일 수 있다
+    w.observe(40, NONE, True, None, True)
+    w.observe(60, NONE, True, None, False)
+    w.observe(119, NONE, True, None, False)
+    assert w.decide(119, UP).action == "none"
+    w.observe(120, NONE, True, None, False)
+    assert w.decide(120, UP) == tw.Decision("restart", "process_gone")
+
+
+def test_unknown_process_state_does_not_restart():
+    w = _watch()
+    for t in range(0, 1000, 20):
+        w.observe(t, NONE, True, None, None)
+        assert w.decide(t, UP).action == "none"
+
+
+def test_network_return_skips_long_backoff_but_keeps_base_interval():
+    w = _watch()
+    for t in (0, 1000, 2000, 3000):
+        w.restarted(t, "restart_failed", ok=False)
+    assert w.next_allowed == 3960
+    assert w.decide(3020, DOWN) == tw.Decision("wait", "network_down")
+    assert w.decide(3040, UP) == tw.Decision("wait", "backoff")
+    assert w.decide(3120, UP).action == "restart"
+
+
+@pytest.mark.parametrize("mode,wanted", [
+    (None, True), ("all\n", True), ("", True), ("localhost\n", False), ("lan", False), ("tailscale", False)])
+def test_narrowed_scope_is_never_reopened(tmp_path: Path, mode, wanted):
+    p = tmp_path / "network_mode"
+    if mode is not None:
+        p.write_text(mode)
+    assert tw.tunnel_wanted(p) is wanted
+
+
+@pytest.mark.parametrize("rcs,expected", [([0], True), ([1], False), ([2], None)])
+def test_process_probe_maps_pgrep_result(monkeypatch, rcs, expected):
+    monkeypatch.setattr(tw, "_vt_getenv", lambda k, d="": {"VT_PORT": "7777"}.get(k, d))
+    monkeypatch.setattr(tw.subprocess, "run",
+                        lambda *a, **k: type("R", (), {"returncode": rcs[0]})())
+    assert tw.tunnel_process_alive() is expected
+
+
+def test_process_probe_without_pgrep_is_unknown(monkeypatch):
+    def boom(*a, **k):
+        raise FileNotFoundError("pgrep")
+
+    monkeypatch.setattr(tw.subprocess, "run", boom)
+    assert tw.tunnel_process_alive() is None
+
+
+def test_tunnel_patterns_ignore_other_projects():
+    def hit(patterns, cmd):
+        return any(subprocess.run(["grep", "-Eq", "--", p], input=cmd, text=True).returncode == 0
+                   for p in patterns)
+
+    anon = "cloudflared tunnel --url http://localhost:7777"
+    other = "cloudflared tunnel run other-app"
+    mine = "/opt/homebrew/bin/cloudflared tunnel run my.tunnel"
+    p = tw.tunnel_patterns("7777", "", "")
+    assert hit(p, anon) and not hit(p, other) and not hit(p, anon + "7")
+    p = tw.tunnel_patterns("7777", "my.tunnel", "host.example")
+    assert hit(p, mine) and hit(p, anon) and not hit(p, other)
+    assert not hit(p, "cloudflared tunnel run myxtunnel")
+    assert hit(tw.tunnel_patterns("7777", "", "host.example"), "cloudflared tunnel run --token x")
+
+
+def test_publisher_retries_unpublished_address():
+    pub = tw.Publisher()
+    url = "https://a-b.trycloudflare.com"
+    assert not pub.due(0, url, "", True)
+    assert not pub.due(599, url, "", True)
+    assert not pub.due(600, url, "", False)  # 연결이 없으면 미룬다
+    assert pub.due(620, url, "", True)
+    assert not pub.due(640, url, "", True)
+    assert pub.due(620 + 1200, url, "", True)
+    assert not pub.due(9000, url, url, True)  # 게시됨
+    assert not pub.due(9000, "", "", True)
 
 
 # ── 상태 파일·요약 ──────────────────────────────────────────────────────────

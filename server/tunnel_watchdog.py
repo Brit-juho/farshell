@@ -15,10 +15,19 @@ cloudflared는 프로세스가 살아 있어도(kill -0 성공) Cloudflare 엣�
 3. **로그 문구(대체 판정)** — 상태 주소를 못 찾거나 응답이 없을 때만, 예전처럼 짧은 시간에
    몰린 재연결 실패 문구를 센다.
 
+4. **프로세스 없음·재시작 실패** — cloudflared가 아예 없는 상태가 60초 이어지거나 직전 재시작이
+   실패했으면 다시 띄운다. 새 터널 발급이 실패하면 cloudflared가 바로 끝나 상태 주소도 실패 문구도
+   남지 않아서, 위 셋만으로는 한 번 실패한 뒤 영영 다시 시도하지 않았다(2026-12-31).
+   `fsh stop`은 워치독을 먼저 내리므로 여기 걸리지 않고, 접근 범위를 좁혀 띄운 서버
+   (`network_mode`가 all이 아님)의 터널은 되살리지 않는다.
+
 재시작 전에 새 터널을 만드는 주소(`api.trycloudflare.com:443`)에 닿는지 본다. 닿지 않으면
 맥의 인터넷이 끊긴 것이라 재시작하지 않고 기다린다 — 그 상태에서 재시작하면 새 터널은 못
 만들고 기존 주소만 버린다(기존 터널은 짧은 장애 뒤 같은 주소로 돌아온다). 재시작이 거듭되면
-간격을 2분 → 4분 → … 최대 30분으로 늘린다(빠른 터널 발급 제한 보호).
+간격을 2분 → 4분 → … 최대 30분으로 늘린다(빠른 터널 발급 제한 보호). 끊겼던 인터넷이 돌아오면
+늘어난 간격을 기다리지 않고, 직전 재시작에서 2분만 지났으면 바로 다시 시도한다.
+
+연결은 됐는데 새 주소가 아직 게시되지 않았으면(`VT_TUNNEL_HOOK`) `fsh tunnel __publish`로 다시 맡긴다.
 
 2026-12-03 — 예전 판정은 `control stream encountered a failure` 같은 문구만 셌는데,
 cloudflared 2026.x는 그 문구를 쓰지 않아 실제 장애 로그 수백 줄 중 한 줄도 맞지 않았다.
@@ -77,6 +86,11 @@ POLL_SEC = _num("VT_TUNNEL_WATCHDOG_POLL_SEC", 20, 5)
 NOT_READY_SEC = _num("VT_TUNNEL_WATCHDOG_NOT_READY_SEC", 300, 60)
 BACKOFF_BASE_SEC = _num("VT_TUNNEL_WATCHDOG_COOLDOWN_SEC", 120, 30)
 BACKOFF_MAX_SEC = max(_num("VT_TUNNEL_WATCHDOG_BACKOFF_MAX_SEC", 1800, 60), BACKOFF_BASE_SEC)
+# cloudflared가 없다고 볼 때까지. `fsh tunnel restart`가 죽이고 다시 띄우는 사이를 넘긴다.
+GONE_SEC = 60.0
+# 게시 안 된 주소를 다시 맡기는 간격(실패가 이어지면 두 배씩, 상한까지)
+PUBLISH_RETRY_SEC = 600.0
+PUBLISH_RETRY_MAX_SEC = 3600.0
 # 대체 판정(상태 주소를 모를 때만): WINDOW_SEC 안에 실패 문구가 THRESHOLD회 이상
 WINDOW_SEC = _num("VT_TUNNEL_WATCHDOG_WINDOW_SEC", 90, 10)
 FAILURE_THRESHOLD = int(_num("VT_TUNNEL_WATCHDOG_THRESHOLD", 4, 1))
@@ -88,6 +102,9 @@ NET_PROBE_TIMEOUT = 5.0
 READY_TIMEOUT = 3.0
 
 TUNNEL_LOG = vt_paths.tunnel_log()
+PID_DIR = vt_paths.run_dir() / "vt-pids"
+NETWORK_MODE_FILE = PID_DIR / "network_mode"
+PUBLISHED_FILE = PID_DIR / "tunnel-hook-last-url"
 STATE_FILE = vt_paths.run_dir() / "tunnel-watchdog.json"
 # 구 `bin/vt`는 2026-09-10(b71a8637)에 지워졌는데 여기만 남아, 그 뒤로는 감지해도 재시작이
 # FileNotFoundError로 실패했다.
@@ -114,6 +131,7 @@ class LogInfo:
 
     metrics_addr: Optional[str] = None  # 마지막으로 본 상태 주소
     quick: bool = False  # 익명 터널 주소를 봤는가
+    quick_url: str = ""  # 마지막으로 본 익명 터널 주소
     not_found: int = 0
     failures: int = 0
 
@@ -134,7 +152,9 @@ def parse_log(text: str) -> LogInfo:
         addr = safe_metrics_addr(m.group(1))
         if addr:
             info.metrics_addr = addr
-    info.quick = bool(QUICK_URL_RE.search(text))
+    urls = QUICK_URL_RE.findall(text)
+    info.quick = bool(urls)
+    info.quick_url = urls[-1] if urls else ""
     info.not_found = len(NOT_FOUND_RE.findall(text))
     info.failures = len(FAILURE_RE.findall(text))
     return info
@@ -153,6 +173,7 @@ class LogTail:
         self.head = b""
         self.metrics_addr: Optional[str] = None
         self.quick = False
+        self.quick_url = ""
 
     def _read_head(self) -> bytes:
         try:
@@ -167,6 +188,7 @@ class LogTail:
         self.head = b""
         self.metrics_addr = None
         self.quick = False
+        self.quick_url = ""
         self.poll()
 
     def poll(self) -> tuple[LogInfo, bool]:
@@ -183,6 +205,7 @@ class LogTail:
             self.head = b""  # 새 로그의 머리를 다시 잡는다 — 안 비우면 매번 "새 로그"로 보인다
             self.metrics_addr = None
             self.quick = False
+            self.quick_url = ""
         if len(self.head) < _HEAD_BYTES:
             self.head = head
         if size <= self.offset:
@@ -196,6 +219,7 @@ class LogTail:
             self.metrics_addr = info.metrics_addr
         if info.quick:
             self.quick = True
+            self.quick_url = info.quick_url
         return info, reset
 
 
@@ -232,6 +256,53 @@ def network_up(target: tuple[str, int] = NET_PROBE, timeout: float = NET_PROBE_T
         return False
 
 
+def tunnel_patterns(port: str, name: str, hostname: str) -> list[str]:
+    """이 인스턴스의 메인 cloudflared를 찾는 pgrep 패턴. bin/fsh `_main_tunnel_pids`와 같은 기준."""
+    head = r"^([^ ]*/)?cloudflared[[:space:]].*"
+    out = [head + f"--url http://localhost:{port}$"]
+    if name:
+        if re.fullmatch(r"[A-Za-z0-9._-]+", name):
+            out.append(head + "tunnel run " + name.replace(".", r"\.") + "$")
+        else:
+            out.append(head + "tunnel run")
+    elif hostname:
+        out.append(head + "tunnel run")
+    return out
+
+
+def tunnel_process_alive() -> Optional[bool]:
+    """메인 cloudflared 프로세스가 있는가. 확인할 수 없으면 None(판정에 쓰지 않는다)."""
+    port = _vt_getenv("VT_PORT", "7777") or "7777"
+    if not port.isdigit():
+        return None
+    patterns = tunnel_patterns(port, _vt_getenv("VT_TUNNEL_NAME"), _vt_getenv("VT_TUNNEL_HOSTNAME"))
+    for pattern in patterns:
+        try:
+            rc = subprocess.run(["pgrep", "-f", pattern], stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=5).returncode
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if rc == 0:
+            return True
+        if rc != 1:
+            return None
+    return False
+
+
+def tunnel_wanted(path: Path = NETWORK_MODE_FILE) -> bool:
+    """공개 터널을 써야 하는 접근 범위인가. 좁힌 범위면 자동으로 다시 공개하지 않는다.
+
+    기록이 없으면 True — `fsh voice`·`fsh tunnel restart`처럼 범위를 적지 않는 경로가 있다.
+    """
+    try:
+        mode = path.read_text().strip()
+    except FileNotFoundError:
+        return True
+    except (OSError, UnicodeDecodeError):
+        return False
+    return mode in ("", "all")
+
+
 # ── 판정 ────────────────────────────────────────────────────────────────────
 
 
@@ -255,6 +326,9 @@ class Watch:
     not_ready_since: Optional[float] = None
     not_found: bool = False
     named_missing: bool = False
+    gone_since: Optional[float] = None  # cloudflared 프로세스가 없던 시점
+    restart_failed: bool = False  # 직전 재시작이 실패했고 아직 연결된 적 없음
+    net_was_down: bool = False
     failure_times: list = field(default_factory=list)
     attempts: int = 0  # 회복 없이 이어진 재시작 횟수
     next_allowed: float = 0.0
@@ -267,9 +341,12 @@ class Watch:
         self.not_ready_since = None
         self.not_found = False
         self.named_missing = False
+        self.gone_since = None
+        self.restart_failed = False
         self.failure_times.clear()
 
-    def observe(self, now: float, info: LogInfo, quick: bool, ready: Optional[int]) -> None:
+    def observe(self, now: float, info: LogInfo, quick: bool, ready: Optional[int],
+                alive: Optional[bool] = None) -> None:
         if info.not_found:
             if quick:
                 self.not_found = True
@@ -279,6 +356,12 @@ class Watch:
             self.failure_times.extend([now] * info.failures)
         self.failure_times[:] = [t for t in self.failure_times if now - t <= self.window_sec]
 
+        if alive is False and not ready:
+            if self.gone_since is None:
+                self.gone_since = now
+        elif alive or ready:
+            self.gone_since = None
+
         self.ready = ready
         if ready is None:
             return
@@ -286,6 +369,8 @@ class Watch:
             self.not_ready_since = None
             self.not_found = False
             self.named_missing = False
+            self.restart_failed = False
+            self.net_was_down = False
             self.failure_times.clear()
             self.attempts = 0
             self.next_allowed = 0.0
@@ -306,25 +391,60 @@ class Watch:
             return "not_ready"
         if self.ready is None and len(self.failure_times) >= self.threshold:
             return "log_failures"
+        if self.restart_failed:
+            return "restart_failed"
+        if self.gone_since is not None and now - self.gone_since >= GONE_SEC:
+            return "process_gone"
         return ""
 
     def decide(self, now: float, net_ok: Callable[[], bool]) -> Decision:
         reason = self.wanted(now)
         if not reason:
             return Decision("none")
+        if not net_ok():
+            self.net_was_down = True
+            return Decision("wait", "network_down")
+        if self.net_was_down:
+            # 늘어난 간격은 인터넷이 끊긴 동안의 실패로 생긴 것이다. 기본 간격만 지킨다.
+            self.net_was_down = False
+            if self.last_restart is not None:
+                self.next_allowed = min(self.next_allowed, self.last_restart + self.backoff_base)
         if now < self.next_allowed:
             return Decision("wait", "backoff")
-        if not net_ok():
-            return Decision("wait", "network_down")
         return Decision("restart", reason)
 
-    def restarted(self, now: float, reason: str) -> None:
+    def restarted(self, now: float, reason: str, ok: bool = True) -> None:
         self.attempts += 1
         delay = min(self.backoff_base * (2 ** (self.attempts - 1)), self.backoff_max)
         self.next_allowed = now + delay
         self.last_restart = now
         self.last_reason = reason
         self.new_tunnel()
+        self.restart_failed = not ok
+
+
+@dataclass
+class Publisher:
+    """연결됐는데 게시 안 된 주소가 있으면 다시 맡길 때를 정한다(입출력 없음)."""
+
+    url: str = ""
+    next_try: float = 0.0
+    delay: float = PUBLISH_RETRY_SEC
+
+    def due(self, now: float, url: str, published: str, up: bool) -> bool:
+        if not url or url == published:
+            self.url = ""
+            return False
+        if url != self.url:
+            # 새 주소는 `fsh tunnel restart`가 띄운 __hook-retry(약 10분)가 먼저 맡는다
+            self.url, self.delay = url, PUBLISH_RETRY_SEC
+            self.next_try = now + self.delay
+            return False
+        if not up or now < self.next_try:
+            return False
+        self.delay = min(self.delay * 2, PUBLISH_RETRY_MAX_SEC)
+        self.next_try = now + self.delay
+        return True
 
 
 # ── 상태 파일 (fsh status가 읽는다) ─────────────────────────────────────────
@@ -411,9 +531,29 @@ def _restart_tunnel(reason: str) -> bool:
         return False
 
 
+def _published_url(path: Path = PUBLISHED_FILE) -> str:
+    try:
+        return path.read_text().strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def _republish() -> None:
+    """게시를 배경 재시도에 다시 맡긴다. 게시할지는 fsh가 다시 판단한다(중복 실행·같은 주소 제외)."""
+    try:
+        r = subprocess.run([str(FSH_BIN), "tunnel", "__publish"], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=30)
+        if r.returncode != 0:
+            logger.warning(f"주소 게시 재시도 실패 (rc={r.returncode})")
+    except Exception as e:
+        logger.warning(f"주소 게시 재시도 중 오류: {e}")
+
+
 _REASON_TEXT = {
     "tunnel_not_found": "Cloudflare가 터널을 지움(Tunnel not found)",
     "not_ready": "연결 없음이 기준 시간을 넘김",
+    "restart_failed": "직전 재시작이 실패함",
+    "process_gone": "cloudflared 프로세스가 없음",
     "log_failures": "재연결 실패 문구가 몰림(상태 주소 없음)",
 }
 
@@ -432,6 +572,8 @@ def main() -> None:
     prev_ready_state: Optional[str] = None
     prev_wait = ""
     named_logged = False
+    publisher = Publisher()
+    has_hook = bool(_vt_getenv("VT_TUNNEL_HOOK")) and not _vt_getenv("VT_TUNNEL_HOSTNAME")
 
     while True:
         try:
@@ -442,7 +584,9 @@ def main() -> None:
                 named_logged = False
             now = time.time()
             ready = probe_ready(tail.metrics_addr)
-            watch.observe(now, info, tail.quick, ready)
+            # 상태 주소가 응답하면 프로세스는 있는 것이라 찾지 않는다
+            alive = True if ready is not None else tunnel_process_alive()
+            watch.observe(now, info, tail.quick, ready, alive)
 
             state = "unknown" if ready is None else ("up" if ready > 0 else "down")
             if state != prev_ready_state:
@@ -460,7 +604,7 @@ def main() -> None:
                              "없어 재시작하지 않음. `fsh tunnel setup`으로 다시 만드세요")
                 named_logged = True
 
-            d = watch.decide(now, network_up)
+            d = watch.decide(now, network_up) if tunnel_wanted() else Decision("none")
             wait = d.reason if d.action == "wait" else ""
             if wait != prev_wait:
                 if wait == "network_down":
@@ -472,11 +616,14 @@ def main() -> None:
             if d.action == "restart":
                 logger.warning(f"터널 재시작 — {_REASON_TEXT.get(d.reason, d.reason)}"
                                f" (연속 {watch.attempts + 1}회째)")
-                _restart_tunnel(d.reason)
-                watch.restarted(time.time(), d.reason)
+                ok = _restart_tunnel(d.reason)
+                watch.restarted(time.time(), d.reason, ok)
                 tail.prime()
                 prev_ready_state = None
                 prev_wait = ""
+            if has_hook and publisher.due(now, tail.quick_url, _published_url(), bool(watch.ready)):
+                logger.info("게시되지 않은 새 주소가 있어 다시 게시를 맡김")
+                _republish()
             write_state(watch, now, wait)
             time.sleep(POLL_SEC)
         except KeyboardInterrupt:

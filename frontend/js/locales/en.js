@@ -3331,6 +3331,7 @@ window.__VT_I18N = {
   "태그를 붙이지 못했습니다": "Couldn't add the tag",
   "탭": "Tabs",
   "터널": "tunnel",
+  "터널 시작 실패 — cloudflared가 종료됨. 로그: {log}": "The tunnel failed to start — cloudflared exited. Log: {log}",
   "터널 URL 대기 시간 초과. 로그: {log}": "Timed out waiting for the tunnel URL. Log: {log}",
   "터널 생성: {name}": "Creating tunnel: {name}",
   "터널 수: ": "Tunnels:  ",

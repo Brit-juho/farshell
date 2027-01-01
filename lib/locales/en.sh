@@ -710,6 +710,7 @@ _t_en_lookup() {
     '터널 URL 대기 시간 초과. 로그: {log}') _T_OUT='Timed out waiting for the tunnel URL. Log: {log}' ;;
     '터널 생성: {name}') _T_OUT='Creating tunnel: {name}' ;;
     '터널 수: ') _T_OUT='Tunnels:  ' ;;
+    '터널 시작 실패 — cloudflared가 종료됨. 로그: {log}') _T_OUT='The tunnel failed to start — cloudflared exited. Log: {log}' ;;
     '터널 워치독') _T_OUT='Tunnel watchdog' ;;
     '터널 워치독 시작 (끊긴 터널 자동 재시작)') _T_OUT='Tunnel watchdog started (restarts a disconnected tunnel)' ;;
     '터널 워치독 시작 실패. 로그: {log}') _T_OUT='Couldn'\''t start the tunnel watchdog. Log: {log}' ;;
