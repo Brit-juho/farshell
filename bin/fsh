@@ -6054,9 +6054,9 @@ EOF
   local _inc
   _inc="$(printf '%s\n' "$_health" | sed -n 's/^INCIDENTS //p' | head -1)"
   if [ -n "$_inc" ]; then
-    local _ip="${_inc#* }"
+    local _ip="${_inc#* }" _tilde='~'  # bash 5는 치환문에 바로 쓴 ~를 홈 경로로 되돌린다
     _ui_row "$(_t '장애 기록')" "$(_t '{n}건' n="${_inc%% *}")"
-    _ui_more "$(_t '최근: {path}' path="${_ip/#$HOME/~}")"
+    _ui_more "$(_t '최근: {path}' path="${_ip/#$HOME/$_tilde}")"
   fi
 
   # ── 외부 접속 ──
