@@ -1,7 +1,7 @@
 # fsh help access — Who can connect, and how it's secured
 
 **`fsh start` decides who can connect.** **`fsh mobile` shows the URL and QR code** for your phone.
-For the current state at a glance, see the "Access security" block in `fsh status`.
+For the current state at a glance, see "Remote access" and "Security" in `fsh status`.
 
 ## Start: `fsh start`
 
@@ -46,12 +46,12 @@ fsh mobile --temp             # devices registered with this QR expire after 1 d
 - `fsh handoff mobile` is the same as `fsh mobile --session <current session>` (it starts the server first if needed).
 - If you pass the old options (`--network`/`--safe`/`--force`) to `mobile`, it runs `fsh start` for you, then shows the QR.
 
-## Check state: "Access security" in `fsh status`
+## Check state: "Remote access" and "Security" in `fsh status`
 
 | Item | Meaning |
 |---|---|
-| Access scope | A value from the table above. Also shows the allowed IP list if you set one directly with `VT_ACCESS_SPEC` |
-| External address | Whether it's a fixed domain (named tunnel / ngrok reserved domain) or an anonymous tunnel that changes on restart |
+| Access scope | A value from the table above. Also shows an "Allowlist" line if you set the allowed IPs directly with `VT_ACCESS_SPEC` |
+| URL | Whether it's a fixed domain (named tunnel / ngrok reserved domain) or an anonymous tunnel that changes on restart |
 | Auth | Password / machine token. Warns if the scope is `all` and there's no auth |
 | OTP | When on, registering a new device asks for an OTP as well (`fsh otp setup`) |
 | Registered devices | Number of signed-in devices (`fsh device list`; if one is lost, `fsh device revoke <id>`) |

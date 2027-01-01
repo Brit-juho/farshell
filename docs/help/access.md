@@ -1,7 +1,7 @@
 # fsh help access — 접속 범위와 보안
 
 fsh를 어떻게 열지(누가 접속할 수 있는지)는 **`fsh start`가 정하고**, 폰으로 접속할 주소와 QR은
-**`fsh mobile`이 보여준다**. 지금 상태는 `fsh status`의 「접속 보안」 블록에서 한눈에 본다.
+**`fsh mobile`이 보여준다**. 지금 상태는 `fsh status`의 「외부 접속」·「보안」에서 한눈에 본다.
 
 ## 시작: `fsh start`
 
@@ -46,12 +46,12 @@ fsh mobile --temp             # 이 QR로 등록되는 기기는 1일 뒤 만료
 - `fsh handoff mobile`은 `fsh mobile --session <현재 세션>`과 같다(서버가 없으면 먼저 시작).
 - 옛 옵션(`--network`/`--safe`/`--force`)을 `mobile`에 주면 `fsh start`를 대신 실행한 뒤 QR을 보여준다.
 
-## 상태 보기: `fsh status`의 「접속 보안」
+## 상태 보기: `fsh status`의 「외부 접속」·「보안」
 
 | 항목 | 의미 |
 |---|---|
-| 접근 범위 | 위 표의 값. `VT_ACCESS_SPEC`으로 허용 IP 목록을 직접 지정했다면 함께 표시 |
-| 외부 주소 | 고정 도메인(명명 터널/ngrok 예약 도메인)인지, 재시작하면 바뀌는 익명 터널인지 |
+| 접근 범위 | 위 표의 값. `VT_ACCESS_SPEC`으로 허용 IP 목록을 직접 지정했다면 「허용 목록」 줄로 함께 표시 |
+| 주소 | 고정 도메인(명명 터널/ngrok 예약 도메인)인지, 재시작하면 바뀌는 익명 터널인지 |
 | 인증 | 비밀번호 / 기계 토큰. `all`인데 인증이 없으면 경고 |
 | OTP | 켜면 새 기기 등록 때 OTP를 한 번 더 요구한다 (`fsh otp setup`) |
 | 등록 기기 | 로그인된 기기 수 (`fsh device list`, 분실 시 `fsh device revoke <id>`) |

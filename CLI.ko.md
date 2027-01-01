@@ -80,6 +80,8 @@ fsh setup-keybind [key] [action]  # tmux popup 키바인딩 등록 (기본: pref
 fsh shell-init zsh     # 셸 init 스니펫 출력 (출력한 스니펫을 ~/.zshrc에 추가)
 ```
 
+`fsh status`는 서버·외부 접속·보안·로컬로 나누고 확인할 항목을 맨 위에 표시합니다. 상태는 단어와 색으로 구분하며, 파이프·`TERM=dumb`·`NO_COLOR` 설정 시 색을 쓰지 않습니다.
+
 > **지원 OS**: macOS / Linux (X11) / WSL2 (Linux로 동작). Windows 네이티브는 미지원.
 
 **단일 tmux 서버 원칙:** fsh CLI · server · Voice Daemon · hook이 모두 `-L fsh` 격리 소켓 사용(기본 소켓 이름 `fsh`). Voice Daemon은 `VT_TMUX_SOCKET` 환경변수로 오버라이드 가능. 사용자 기존 `tmux ls`와 분리됨.

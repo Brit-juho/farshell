@@ -62,7 +62,7 @@ fsh restart --voice
 단일 진실의 원천입니다.
 
 ```bash
-fsh status                        # 표 안에 현재 URL
+fsh status                        # 「외부 접속」의 「주소」
 fsh mobile                        # 접속 URL + QR 코드
 ```
 

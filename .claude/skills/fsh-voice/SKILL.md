@@ -29,7 +29,7 @@ fsh start --voice    # 서버 + 입구 + 음성 데몬
 ### 2. 상태 확인
 
 ```bash
-fsh status     # "Voice Daemon: ✓ 실행 중" 줄을 본다
+fsh status     # "로컬" 절의 "음성 데몬  실행 중" 줄을 본다
 ```
 
 ### 3. 설치·환경 진단

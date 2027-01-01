@@ -22,6 +22,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Changed
 
+- `fsh status` is reorganized: anything that needs attention comes first with the command that fixes it, then Server, Remote access, Security and Local. States are words with color (no color in pipes, with `TERM=dumb` or `NO_COLOR`), columns line up in Korean and English, and a tunnel that lost Cloudflare is listed at the top with the reason. Scripts that matched the old lines (such as `Voice Daemon: ✓`) need updating.
 - `fsh hooks`, `fsh doctor` and the hook status API now warn when `~/.codex/config.toml` holds FarShell hooks outside the FarShell-managed block (left by an older install or a hand copy). Codex runs both copies, so every Codex event reached FarShell twice while the hook check still said everything was fine. `fsh hooks dedupe` now removes those copies as well (backup first; the managed block, other hooks and settings stay).
 - Phone session tiles: tapping a finished, not-yet-seen session now marks it seen and opens it at once, like the desktop list (it used to take two taps — the first one only cleared the mark).
 - The agent access request window no longer closes when you click outside it, so a stray click cannot hide pending requests until the next one arrives. The X button, Esc and 「나중에」 (Later) still close it.
