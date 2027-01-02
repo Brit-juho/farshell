@@ -432,6 +432,26 @@ def test_first_open_is_serialized_without_resetting_store(private_history):
     assert len(set(hosts))==1
 
 
+def test_switch_to_wal_happens_under_the_migration_lock(private_history,monkeypatch):
+    """첫 WAL 전환이 잠금 밖이면 동시에 처음 여는 연결끼리 "database is locked"로 실패한다."""
+    import fcntl,shutil,sqlite3
+    from session_catalog import db as store
+    shutil.rmtree(store.directory())
+    held=[]
+    class Probe(sqlite3.Connection):
+        def execute(self,sql,*args):
+            if "journal_mode" in sql:
+                with open(store.directory()/"migration.lock","rb") as other:
+                    try: fcntl.flock(other,fcntl.LOCK_EX|fcntl.LOCK_NB); held.append(False)
+                    except BlockingIOError: held.append(True)
+            return super().execute(sql,*args)
+    connect=sqlite3.connect
+    monkeypatch.setattr(store.sqlite3,"connect",lambda *a,**k:connect(*a,factory=Probe,**k))
+    with store.database(write=True) as db:
+        assert db.execute("PRAGMA journal_mode").fetchone()[0]=="wal"
+    assert held and held[0] is True
+
+
 def test_claude_companions_survive_source_loss(private_history):
     from session_history import archive,query
     from session_catalog.db import database
