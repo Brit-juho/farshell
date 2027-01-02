@@ -453,7 +453,9 @@ def database(*, write=False):
                 except BaseException:
                     db.rollback()
                     raise
-        db.execute("PRAGMA journal_mode=WAL")
+            # 처음 WAL로 바꿀 때는 혼자 써야 한다. 잠금 밖에서 하면 동시에 처음 연 쪽끼리 부딪쳐 2초를
+            # 기다리지 않고 바로 "database is locked"로 실패한다.
+            db.execute("PRAGMA journal_mode=WAL")
         db.execute("PRAGMA synchronous=FULL")
         # With the WAL kept open (hold_wal) it is reused instead of deleted, so a large batch would
         # otherwise leave it at its peak size; cut it back after each checkpoint that resets it.

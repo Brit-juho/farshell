@@ -35,6 +35,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- Opening a brand-new session catalog from several places at once could occasionally fail with 503 `store_unavailable` ("database is locked"). The first switch to WAL mode now happens under the same lock as creating the catalog.
 - A public tunnel that could not be re-created after a network outage is now retried until it connects. If the first restart failed, or `cloudflared` had exited, the tunnel watchdog saw nothing to do and the tunnel stayed down until someone ran `fsh tunnel restart`. The watchdog now also starts when the very first tunnel start fails (e.g. no network right after boot), retries soon after the network returns, never re-opens a tunnel for a server started with a narrower `--network`, and publishes a new address again if the URL hook could not. `fsh tunnel restart` returns a failure exit code when it fails.
 - `fsh tunnel restart` and `fsh stop` no longer count another project's `cloudflared tunnel run <name>` as FarShell's own tunnel.
 - Codex's own worktrees (`~/.codex/worktrees/...`) now appear beneath their repository in the session list, like Claude Code worktrees. Only the Git location is read, and only when the worktree is registered with a repository you already allow; file browsing there and Codex credentials stay blocked.
